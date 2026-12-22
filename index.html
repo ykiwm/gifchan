@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信先の制限（CSP）。connect-src 'none' で、プログラムからの通信をすべて止めている -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self' blob:; connect-src 'none'; style-src 'self'; img-src 'self' blob:; media-src blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#8a1c2b">
+<title>GIFちゃん</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>GIFちゃん</h1>
+  <p id="offline" hidden>オフラインOK</p>
+</header>
+
+<div id="update" role="status" hidden>
+  <span>新しい版があります</span>
+  <button id="update-now" class="button small" type="button">切り替える</button>
+</div>
+
+<input id="file" type="file" accept="video/*" hidden>
+
+<main data-scene="start">
+
+  <section data-for="start">
+    <div class="screen empty"><p>画面録画の動画を、<br>GIFアニメに変えます</p></div>
+    <div class="side">
+      <button class="button primary" type="button" data-pick>動画を選ぶ</button>
+      <p class="hint">動画もGIFも、この端末の外へは送りません。</p>
+    </div>
+  </section>
+
+  <section data-for="checking">
+    <div class="screen empty"><p role="status">動画を調べています…</p></div>
+    <div class="side"></div>
+  </section>
+
+  <section data-for="ready">
+    <div class="screen"><video id="video" controls muted playsinline loop></video></div>
+    <div class="side">
+      <p id="long-note" class="note" hidden>10秒より長い動画です。<strong>最初の10秒だけ</strong>をGIFにします。</p>
+      <dl>
+        <div><dt>動画</dt><dd><span id="video-size"></span><br><span id="video-length"></span></dd></div>
+        <div><dt>できるGIF</dt><dd><span id="plan-size"></span><br><span id="plan-length"></span>・1秒10コマ</dd></div>
+      </dl>
+      <button id="convert" class="button primary" type="button">GIFに変える</button>
+      <button class="button" type="button" data-pick>別の動画を選ぶ</button>
+      <details>
+        <summary>画質の設定</summary>
+        <fieldset>
+          <legend>縮め方</legend>
+          <label class="choice"><input type="radio" name="shrink" value="nearest" checked><span>くっきり<small>ドット絵向き。色がにじまない</small></span></label>
+          <label class="choice"><input type="radio" name="shrink" value="smooth"><span>なめらか<small>小さな文字や写真向き</small></span></label>
+        </fieldset>
+        <label class="choice"><input type="checkbox" id="dither"><span>ディザ<small>点々で色を混ぜ、色の段差を目立たなくする</small></span></label>
+      </details>
+    </div>
+  </section>
+
+  <section data-for="working">
+    <div class="screen empty">
+      <div class="working">
+        <p id="percent">0%</p>
+        <progress id="bar" max="100" value="0" aria-labelledby="phase"></progress>
+        <p id="phase"></p>
+      </div>
+    </div>
+    <div class="side">
+      <button id="cancel" class="button" type="button">中止する</button>
+      <p class="hint">終わるまで、この画面を開いたままにしてください。</p>
+    </div>
+  </section>
+
+  <section data-for="done">
+    <div class="screen"><img id="gif" alt="できあがったGIF"></div>
+    <div class="side">
+      <dl>
+        <div><dt>大きさ</dt><dd id="gif-size"></dd></div>
+        <div><dt>ファイル容量</dt><dd id="gif-bytes"></dd></div>
+        <div><dt>コマ数</dt><dd id="gif-frames"></dd></div>
+      </dl>
+      <a id="save" class="button primary">端末に保存</a>
+      <p id="saved-note" class="note" role="status" hidden>「ダウンロード」フォルダに保存します。Chromeの通知からも開けます。</p>
+      <button id="again" class="button" type="button">設定にもどる</button>
+      <button class="button" type="button" data-pick>別の動画を選ぶ</button>
+    </div>
+  </section>
+
+  <section data-for="problem">
+    <div class="screen empty"><p id="problem-title" role="alert"></p></div>
+    <div class="side">
+      <p id="problem-reason"></p>
+      <div>
+        <h2>ためしてみること</h2>
+        <ul id="problem-fixes"></ul>
+      </div>
+      <button class="button primary" type="button" data-pick>動画を選ぶ</button>
+      <button id="retry" class="button" type="button">同じ動画でもう一度</button>
+      <p id="problem-code" class="hint"></p>
+    </div>
+  </section>
+
+</main>
+<noscript>このアプリを使うには、ブラウザの設定でJavaScriptをオンにしてください。</noscript>
+</body>
+</html>

@@ -1,0 +1,121 @@
+// 計算部分のテスト。GIF が正しいかは、別のソフト（ffmpeg）に読ませて画素ごとに比べる。
+// 実行: node --test tests/gif.test.mjs （ffmpeg が必要）
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
+import { encodeGif, planFrames } from '../js/encode.js';
+import { GifWriter } from '../js/gif.js';
+
+const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+let seed = 1;
+const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+
+async function decode(blob, width, height) {
+  const input = Buffer.from(await blob.arrayBuffer());
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', '-', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'],
+    { input, maxBuffer: 1 << 30 });
+  const n = raw.length / (width * height * 4);
+  return Array.from({ length: n }, (_, i) =>
+    new Uint32Array(raw.buffer.slice(raw.byteOffset + i * width * height * 4, raw.byteOffset + (i + 1) * width * height * 4)));
+}
+async function delays(blob) {
+  const b = new Uint8Array(await blob.arrayBuffer());
+  const out = [];
+  for (let i = 0; i < b.length - 7; i++) if (b[i] === 0x21 && b[i + 1] === 0xf9 && b[i + 2] === 4 && b[i + 7] === 0) out.push(b[i + 4] | (b[i + 5] << 8));
+  return out;
+}
+
+test('縮小: 長辺 800 以下で最大の整数分の1', () => {
+  assert.equal(chooseDivisor(2560, 1600, 800), 4);
+  assert.equal(chooseDivisor(1600, 2560, 800), 4);
+  assert.equal(chooseDivisor(1920, 1080, 800), 3);
+  assert.equal(chooseDivisor(1600, 900, 800), 2);
+  assert.equal(chooseDivisor(800, 600, 800), 1);
+  assert.equal(chooseDivisor(256, 240, 800), 1);
+  assert.deepEqual(shrunkSize(2560, 1600, 4), { width: 640, height: 400 });
+});
+
+test('縮小: 整数倍に拡大したドット絵は、最近傍で元どおりになる', () => {
+  for (const n of [2, 3, 4, 5]) {
+    const w = 7, h = 5;
+    const art = Uint32Array.from({ length: w * h }, () => rgba(rnd(256), rnd(256), rnd(256)));
+    const big = new Uint32Array(w * n * h * n);
+    for (let y = 0; y < h * n; y++) for (let x = 0; x < w * n; x++) big[y * w * n + x] = art[((y / n) | 0) * w + ((x / n) | 0)];
+    assert.deepEqual(shrink(big, w * n, h * n, n, false), art);
+    assert.deepEqual(shrink(big, w * n, h * n, n, true), art);
+  }
+});
+
+test('時刻の割りふり: 最初の10秒だけ、合計時間がずれない', () => {
+  const p = planFrames({ duration: 25, fps: 10, maxSeconds: 10 });
+  assert.equal(p.length, 100);
+  assert.ok(p.every((f) => f.delayCs === 10));
+  assert.equal(planFrames({ duration: 0.01, fps: 10, maxSeconds: 10 }).length, 1);
+  const q = planFrames({ duration: 10, fps: 15, maxSeconds: 10 });
+  assert.equal(q.reduce((s, f) => s + f.delayCs, 0), 1000);
+});
+
+test('255色以下なら、色も絵も1画素も変わらない', async () => {
+  for (const colors of [1, 2, 3, 4, 5, 16, 17, 100, 254, 255]) {
+    const w = 61, h = 47;
+    const table = Array.from({ length: colors }, (_, i) => rgba(i, (i * 7) & 255, (i * 31) & 255));
+    const base = Uint32Array.from({ length: w * h }, () => table[rnd(colors)]);
+    const pictures = [base];
+    for (let i = 1; i < 6; i++) {
+      const next = pictures[i - 1].slice();
+      for (let k = 0; k < 200; k++) next[rnd(next.length)] = table[rnd(colors)];
+      pictures.push(next);
+    }
+    const { blob } = encodeGif({ frames: pictures.map((p) => ({ pixels: p.slice(), delayCs: 10 })), width: w, height: h });
+    const got = await decode(blob, w, h);
+    if (colors === 1) { assert.equal(got.length, 1); assert.deepEqual(got[0], base); continue; }
+    assert.equal(got.length, pictures.length);
+    got.forEach((g, i) => assert.deepEqual(g, pictures[i], `${colors}色 ${i}コマ目`));
+  }
+});
+
+test('大きくて複雑な絵でも、圧縮がこわれない', async () => {
+  const w = 640, h = 400;
+  const mk = () => Uint32Array.from({ length: w * h }, () => { const v = rnd(200); return rgba(v, v, 255 - v); });
+  const pictures = [mk(), mk()];
+  const { blob } = encodeGif({ frames: pictures.map((p) => ({ pixels: p.slice(), delayCs: 10 })), width: w, height: h });
+  (await decode(blob, w, h)).forEach((g, i) => assert.deepEqual(g, pictures[i]));
+});
+
+test('同じ絵が続いたら、1コマにまとめて表示時間を足す', async () => {
+  const a = new Uint32Array(100).fill(rgba(1, 2, 3)), b = new Uint32Array(100).fill(rgba(9, 9, 9));
+  const { blob, writtenFrames } = encodeGif({ frames: [a, a, a, b].map((p) => ({ pixels: p.slice(), delayCs: 10 })), width: 10, height: 10 });
+  assert.equal(writtenFrames, 2);
+  assert.deepEqual(await delays(blob), [30, 10]);
+});
+
+test('コマごとに色の表と表示時間を変えられる（段4のフェードの土台）', async () => {
+  const palette = Uint8Array.of(200, 0, 0, 0, 200, 0, 0, 0, 200);
+  const dark = palette.map((v) => v / 2), black = palette.map(() => 0);
+  const indices = Uint8Array.from({ length: 64 }, (_, i) => i % 3);
+  const gif = new GifWriter({ width: 8, height: 8, palette, transparent: 3 });
+  gif.addFrame({ indices, delayCs: 10 });
+  gif.addFrame({ indices, delayCs: 5, palette: dark });
+  gif.addFrame({ indices, delayCs: 100, palette: black });
+  const blob = gif.finish();
+  const got = await decode(blob, 8, 8);
+  assert.deepEqual(await delays(blob), [10, 5, 100]);
+  [palette, dark, black].forEach((p, f) => got[f].forEach((c, i) => {
+    const j = indices[i] * 3;
+    assert.equal(c, rgba(p[j], p[j + 1], p[j + 2]));
+  }));
+});
+
+test('色数が多くても255色に収まり、ディザのオン・オフどちらも動く', async () => {
+  const w = 256, h = 128;
+  const px = Uint32Array.from({ length: w * h }, (_, i) => rgba(i % w, ((i / w) | 0) * 2, 128));
+  for (const dither of [false, true]) {
+    const { blob, colors } = encodeGif({ frames: [{ pixels: px.slice(), delayCs: 10 }], width: w, height: h, dither });
+    assert.equal(colors, 255);
+    const [got] = await decode(blob, w, h);
+    let err = 0;
+    got.forEach((c, i) => { err += Math.abs((c & 255) - (px[i] & 255)) + Math.abs(((c >> 8) & 255) - ((px[i] >> 8) & 255)); });
+    assert.ok(err / px.length < 20, `平均のずれ ${err / px.length}`);
+  }
+});
