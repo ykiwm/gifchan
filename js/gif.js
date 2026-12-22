@@ -9,8 +9,8 @@
 const MAX_DELAY = 0xffff;
 
 export class GifWriter {
-  /** @param {{width:number, height:number, palette:Uint8Array, transparent:number, loop?:number}} o loop: 0 は無限 */
-  constructor({ width, height, palette, transparent, loop = 0 }) {
+  /** @param {{width:number, height:number, palette:Uint8Array, transparent:number, plays?:number}} o plays: 再生する回数。0 はずっと */
+  constructor({ width, height, palette, transparent, plays = 0 }) {
     this.width = width;
     this.height = height;
     this.palette = palette;
@@ -27,8 +27,11 @@ export class GifWriter {
     o.u8(0x80 | 0x70 | (this.bits - 1));
     o.u8(0); o.u8(0);
     this.#table(palette);
-    o.bytes([0x21, 0xff, 11]); o.text('NETSCAPE2.0');
-    o.bytes([3, 1]); o.u16(loop); o.u8(0);
+    // GIF に書くのは「1 回目が終わった後に、あと何回くり返すか」。1 回だけなら、くり返しの指示ごと書かない
+    if (plays !== 1) {
+      o.bytes([0x21, 0xff, 11]); o.text('NETSCAPE2.0');
+      o.bytes([3, 1]); o.u16(plays === 0 ? 0 : plays - 1); o.u8(0);
+    }
   }
 
   addFrame({ indices, delayCs, palette = null }) {

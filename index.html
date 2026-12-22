@@ -42,24 +42,100 @@
   </section>
 
   <section data-for="ready">
-    <div class="screen"><video id="video" controls muted playsinline loop></video></div>
+    <div class="screen editor">
+      <div class="viewport">
+        <div id="stage" class="stage">
+          <video id="video" muted playsinline preload="auto"></video>
+          <div class="shade"><div id="crop-frame" class="crop-frame"></div></div>
+        </div>
+      </div>
+      <div id="trim" class="trim">
+        <div class="timeline">
+          <button class="play" type="button" data-trim="play" aria-label="再生">▶</button>
+          <div class="track" data-trim="track">
+            <div class="range" data-trim="range"></div>
+            <div class="grip from" data-trim="start-grip"></div>
+            <div class="grip to" data-trim="end-grip"></div>
+            <div class="head" data-trim="head" hidden></div>
+          </div>
+        </div>
+        <div class="times">
+          <div class="row"><span>始まり</span><div data-trim="start"></div></div>
+          <div class="row"><span>終わり</span><div data-trim="end"></div></div>
+        </div>
+      </div>
+    </div>
     <div class="side">
-      <p id="long-note" class="note" hidden>10秒より長い動画です。<strong>最初の10秒だけ</strong>をGIFにします。</p>
+      <p id="long-note" class="note" hidden>一度にGIFにできるのは<strong>10秒まで</strong>です。はじめは最初の10秒を選んでいます。使う所は、動画の下の帯で変えられます。</p>
       <dl>
-        <div><dt>動画</dt><dd><span id="video-size"></span><br><span id="video-length"></span></dd></div>
-        <div><dt>できるGIF</dt><dd><span id="plan-size"></span><br><span id="plan-length"></span>・1秒10コマ</dd></div>
+        <div><dt>できるGIF</dt><dd><span id="plan-size"></span><br><span id="plan-length"></span></dd></div>
       </dl>
+      <p id="heavy-note" class="hint" hidden>大きめの設定です。変換の時間と、ファイル容量が増えます。</p>
       <button id="convert" class="button primary" type="button">GIFに変える</button>
+      <div class="settings">
+        <details open>
+          <summary>動きと大きさ</summary>
+          <div class="row"><span>大きさ</span><div id="size"></div></div>
+          <fieldset class="chips">
+            <legend>1秒のコマ数</legend>
+            <label><input type="radio" name="fps" value="5"><span>5</span></label>
+            <label><input type="radio" name="fps" value="10" checked><span>10</span></label>
+            <label><input type="radio" name="fps" value="15"><span>15</span></label>
+            <label><input type="radio" name="fps" value="20"><span>20</span></label>
+            <label><input type="radio" name="fps" value="30"><span>30</span></label>
+          </fieldset>
+          <fieldset class="chips">
+            <legend>速さ</legend>
+            <label><input type="radio" name="speed" value="0.5"><span>0.5倍</span></label>
+            <label><input type="radio" name="speed" value="1" checked><span>1倍</span></label>
+            <label><input type="radio" name="speed" value="1.5"><span>1.5倍</span></label>
+            <label><input type="radio" name="speed" value="2"><span>2倍</span></label>
+          </fieldset>
+          <fieldset class="chips">
+            <legend>くり返し</legend>
+            <label><input type="radio" name="plays" value="0" checked><span>ずっと</span></label>
+            <label><input type="radio" name="plays" value="1"><span>1回</span></label>
+            <label><input type="radio" name="plays" value="2"><span>2回</span></label>
+            <label><input type="radio" name="plays" value="3"><span>3回</span></label>
+          </fieldset>
+        </details>
+        <details>
+          <summary>切り抜き</summary>
+          <p class="hint">動画の上の金色の枠を、指で動かします。細かい位置は下のボタンで合わせます（数は、元の動画のピクセル）。</p>
+          <div class="row"><span>左の位置</span><div id="crop-x"></div></div>
+          <div class="row"><span>上の位置</span><div id="crop-y"></div></div>
+          <div class="row"><span>幅</span><div id="crop-width"></div></div>
+          <div class="row"><span>高さ</span><div id="crop-height"></div></div>
+          <button id="crop-reset" class="button" type="button">全体にもどす</button>
+        </details>
+        <details>
+          <summary>終わりのフェードアウト</summary>
+          <label class="choice"><input type="checkbox" id="fade"><span>フェードアウトする<small>最後の絵が、だんだん1色に変わる</small></span></label>
+          <fieldset id="fade-fields" disabled>
+            <div class="chips" role="group" aria-label="色">
+              <span class="legend">色</span>
+              <label><input type="radio" name="fade-color" value="#000000" checked><span>黒</span></label>
+              <label><input type="radio" name="fade-color" value="#ffffff"><span>白</span></label>
+              <label><input type="radio" name="fade-color" value="free"><span>自由に選ぶ</span></label>
+            </div>
+            <label id="fade-free-row" class="row" hidden><span>選んだ色</span><input type="color" id="fade-free" value="#0058f8"></label>
+            <div class="row"><span>枚数</span><div id="fade-sheets"></div></div>
+            <div class="row"><span>1枚の表示時間</span><div id="fade-each"></div></div>
+            <div class="row"><span>最後の色で止める</span><div id="fade-hold"></div></div>
+            <div id="fade-preview" class="fade-preview" aria-hidden="true"></div>
+          </fieldset>
+        </details>
+        <details>
+          <summary>画質の設定</summary>
+          <fieldset>
+            <legend>縮め方</legend>
+            <label class="choice"><input type="radio" name="shrink" value="nearest" checked><span>くっきり<small>ドット絵向き。色がにじまない</small></span></label>
+            <label class="choice"><input type="radio" name="shrink" value="smooth"><span>なめらか<small>小さな文字や写真向き</small></span></label>
+          </fieldset>
+          <label class="choice"><input type="checkbox" id="dither"><span>ディザ<small>点々で色を混ぜ、色の段差を目立たなくする</small></span></label>
+        </details>
+      </div>
       <button class="button" type="button" data-pick>別の動画を選ぶ</button>
-      <details>
-        <summary>画質の設定</summary>
-        <fieldset>
-          <legend>縮め方</legend>
-          <label class="choice"><input type="radio" name="shrink" value="nearest" checked><span>くっきり<small>ドット絵向き。色がにじまない</small></span></label>
-          <label class="choice"><input type="radio" name="shrink" value="smooth"><span>なめらか<small>小さな文字や写真向き</small></span></label>
-        </fieldset>
-        <label class="choice"><input type="checkbox" id="dither"><span>ディザ<small>点々で色を混ぜ、色の段差を目立たなくする</small></span></label>
-      </details>
     </div>
   </section>
 
@@ -83,7 +159,7 @@
       <dl>
         <div><dt>大きさ</dt><dd id="gif-size"></dd></div>
         <div><dt>ファイル容量</dt><dd id="gif-bytes"></dd></div>
-        <div><dt>コマ数</dt><dd id="gif-frames"></dd></div>
+        <div><dt>長さ</dt><dd id="gif-length"></dd></div>
       </dl>
       <a id="save" class="button primary">端末に保存</a>
       <p id="saved-note" class="note" role="status" hidden>「ダウンロード」フォルダに保存します。Chromeの通知からも開けます。</p>

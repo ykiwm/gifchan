@@ -109,11 +109,37 @@ async function save(page, name) {
   await d.saveAs(file);
   return { file, suggested: d.suggestedFilename() };
 }
+/** 指 1 本で、部品の真ん中から (dx, dy) だけなぞる。 */
+async function swipe(page, selector, dx, dy = 0) {
+  await page.locator(selector).scrollIntoViewIfNeeded();
+  const b = await page.locator(selector).boundingBox();
+  const cdp = page.cdp ??= await page.context().newCDPSession(page);
+  const x = b.x + b.width / 2, y = b.y + b.height / 2;
+  const send = (type, k) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + dx * k, y: y + dy * k }] });
+  await send('touchStart', 0);
+  for (let i = 1; i <= 8; i++) await send('touchMove', i / 8);
+  await send('touchEnd');
+}
+/** 「−／＋」で時刻を合わせる。値は 0.1 秒きざみ。 */
+async function trimTo(page, start, end) {
+  const go = async (which, target) => {
+    for (let i = 0; i < 300; i++) {
+      const [m, s] = (await page.textContent(`[data-trim=${which}] output`)).split(':').map(Number);
+      const d = Math.round((target - m * 60 - s) * 10);
+      if (!d) return;
+      await page.evaluate(([w, k]) => { const b = document.querySelectorAll(`[data-trim=${w}] button`)[k > 0 ? 1 : 0]; for (let i = 0; i < Math.abs(k); i++) b.click(); }, [which, d]);
+    }
+    throw new Error('時刻を合わせられない');
+  };
+  await go('start', start);
+  await go('end', end);
+}
+const num = async (page, id) => Number(await page.textContent(`#${id} output`));
 /** GIF の各コマが、その時刻に出ているべき絵かどうか。 */
-function assertTimes(gif, frames) {
+function assertTimes(gif, frames, start = 0, speed = 1) {
   const wrong = [];
   for (const f of gif.frames) {
-    let want = Math.min(frames - 1, Math.floor(f.time * FPS + 0.05));
+    let want = Math.min(frames - 1, Math.floor((start + f.time * speed) * FPS + 0.05));
     while (!kept(want)) want--;
     const got = readBar(f.px, gif.w);
     if (got !== want) wrong.push(`${f.time}秒: ${want}のはずが${got}`);
@@ -155,7 +181,9 @@ check('録画もどき（2560×1600・間隔不ぞろい・12.5秒）が、正�
   await pick(page, rec);
   await sceneIs(page, 'ready');
   assert.equal(await page.isVisible('#long-note'), true);
-  assert.match(await page.textContent('#plan-size'), /640 × 400（4分の1）/);
+  assert.match(await page.textContent('#plan-size'), /^640 × 400$/);
+  assert.equal(await page.textContent('#size output'), '4分の1');
+  assert.equal(await page.textContent('#plan-length'), '10.0秒・100コマ');
   await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(SHOTS, '2-ready.png') });
   // 画面が固まらないか: 変換中、画面の描き直しがどれだけ間延びしたかを測る
@@ -192,11 +220,12 @@ check('控えの方法（<video>）でも、同じ時刻の絵が取れる', asy
   } });
   await pick(page, rec);
   await sceneIs(page, 'ready');
+  await trimTo(page, 2, 5);
   const t = Date.now();
   await page.tap('#convert');
   await sceneIs(page, 'done', 300000);
   console.log(`     変換 ${(Date.now() - t) / 1000}秒`);
-  assertTimes(probeGif((await save(page, 'player.gif')).file), LONG);
+  assertTimes(probeGif((await save(page, 'player.gif')).file), LONG, 2);
   await page.context().close();
 });
 
@@ -220,13 +249,173 @@ check('「なめらか」と「ディザ」に切り替えても変換できる'
   const page = await newPage();
   await pick(page, vp9);
   await sceneIs(page, 'ready');
-  await page.tap('summary');
+  await page.tap('summary:has-text("画質")');
   await page.tap('text=なめらか');
   await page.tap('text=点々で色を混ぜ');
   await page.screenshot({ path: path.join(SHOTS, '5-settings.png'), fullPage: true });
   await page.tap('#convert');
   await sceneIs(page, 'done');
   await page.context().close();
+});
+
+check('時間の切り出し: 指でつまみを動かせて、選んだ所だけがGIFになる', async () => {
+  const page = await newPage();
+  await pick(page, rec);
+  await sceneIs(page, 'ready');
+  const clock = async () => [await page.textContent('[data-trim=start] output'), await page.textContent('[data-trim=end] output')];
+  assert.deepEqual(await clock(), ['0:00.0', '0:10.0']);
+  const { width } = await page.locator('[data-trim=track]').boundingBox();
+  const scrolled = () => page.evaluate(() => scrollY);
+  assert.ok((await page.locator('#video').boundingBox()).width > 600, '動画が見えていない');
+  const y = await scrolled();
+  await swipe(page, '[data-trim=end-grip]', width);          // 右端まで: 10 秒を保って始まりがついてくる
+  assert.deepEqual(await clock(), ['0:02.5', '0:12.5']);
+  await swipe(page, '[data-trim=end-grip]', -width * 0.52);  // 12.5 → 6.0
+  await swipe(page, '[data-trim=start-grip]', width * 0.04); // 2.5 → 3.0
+  const [a, b] = (await clock()).map((t) => Number(t.split(':')[1]));
+  assert.ok(Math.abs(a - 3) <= 0.1 && Math.abs(b - 6) <= 0.1, `${a} ${b}`);
+  await swipe(page, '[data-trim=range]', width * 0.08);      // まんなかを動かすと、長さはそのままずれる
+  const [c, d] = (await clock()).map((t) => Number(t.split(':')[1]));
+  assert.ok(Math.abs(c - a - 1) <= 0.1 && Math.abs((d - c) - (b - a)) < 0.01, `${c} ${d}`);
+  assert.equal(await scrolled(), y, '帯をなぞったら画面までスクロールした');
+  await page.waitForFunction((t) => Math.abs(document.getElementById('video').currentTime - t) < 0.01, c);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(SHOTS, '9-trim.png') });
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  const gif = probeGif((await save(page, 'trim.gif')).file);
+  assert.ok(Math.abs(gif.frames.at(-1).time + gif.frames.at(-1).duration - (d - c)) < 0.011);
+  assertTimes(gif, LONG, c);
+  await page.context().close();
+});
+
+check('再生は、選んだ所だけをくり返す', async () => {
+  const page = await newPage();
+  await pick(page, small);
+  await sceneIs(page, 'ready');
+  await trimTo(page, 0.5, 1);
+  await page.tap('[data-trim=play]');
+  const seen = await page.evaluate(async () => {
+    const v = document.getElementById('video'), out = [];
+    for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 25)); out.push(v.currentTime); }
+    return out;
+  });
+  assert.ok(Math.min(...seen.slice(5)) >= 0.45 && Math.max(...seen) <= 1.1, `${Math.min(...seen)}〜${Math.max(...seen)}`);
+  assert.ok(seen.some((t, i) => i && t < seen[i - 1]), 'くり返していない');
+  await page.tap('[data-trim=play]');
+  assert.equal(await page.evaluate(() => document.getElementById('video').paused), true);
+  await page.context().close();
+});
+
+for (const [name, width, height] of [['縦', 800, 1280], ['横', 1280, 730]]) {
+  check(`範囲の切り抜き（${name}向き）: 指で枠を動かせて、枠の中と同じ絵になる`, async () => {
+    const page = await newPage({ width, height });
+    await pick(page, small);
+    await sceneIs(page, 'ready');
+    const stage = await page.locator('#stage').boundingBox();
+    assert.ok(Math.abs(stage.width / stage.height - 1.6) < 0.01, JSON.stringify(stage));
+    await page.tap('summary:has-text("切り抜き")');
+    await page.locator('#crop-reset').scrollIntoViewIfNeeded();
+    assert.ok((await page.locator('#stage').boundingBox()).y >= 0, '設定を開くと、動画が画面の外へ出てしまう');
+    const read = async () => ({ x: await num(page, 'crop-x'), y: await num(page, 'crop-y'), w: await num(page, 'crop-width'), h: await num(page, 'crop-height') });
+    await swipe(page, '[data-grip=nw]', stage.width * 0.25, stage.height * 0.5);
+    let b = await read();
+    assert.ok(Math.abs(b.x - 160) <= 2 && Math.abs(b.y - 200) <= 2 && b.x + b.w === 640 && b.y + b.h === 400, JSON.stringify(b));
+    await swipe(page, '[data-grip=e]', -stage.width * 0.25);
+    assert.ok(Math.abs((await read()).w - 320) <= 3);
+    await swipe(page, '#crop-frame', -stage.width * 0.05, -stage.height * 0.05);
+    const c = await read();
+    assert.ok(Math.abs(c.x - 128) <= 3 && Math.abs(c.y - 180) <= 3, JSON.stringify(c));
+    await swipe(page, '#crop-frame', stage.width * 2, stage.height * 2);
+    b = await read();
+    assert.ok(b.x + b.w === 640 && b.y + b.h === 400, '外へはみ出した');
+    await page.locator('#crop-x button').first().tap();       // 1 ピクセルだけ左へ
+    assert.equal((await read()).x, b.x - 1);
+    const hold = await page.locator('#crop-x button').first().boundingBox();
+    const touch = (type) => page.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: hold.x + 20, y: hold.y + 20 }] });
+    await touch('touchStart');
+    await page.waitForTimeout(900);
+    await touch('touchEnd');
+    const held = (await read()).x;
+    assert.ok(held < b.x - 4, `押し続けても連続で動かない ${held}`);
+    await page.waitForTimeout(200);
+    assert.equal((await read()).x, held, '離しても止まらない');
+    b = await read();
+    await page.screenshot({ path: path.join(SHOTS, `10-crop-${width}.png`) });
+    assert.equal(await page.textContent('#plan-size'), `${b.w} × ${b.h}`);
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    const gif = probeGif((await save(page, `crop${width}.gif`)).file);
+    assert.deepEqual([gif.w, gif.h], [b.w, b.h]);
+    let bad = 0, count = 0;
+    for (const f of gif.frames) {
+      const want = scene(Math.floor(f.time * FPS + 0.05));
+      for (let y = 0; y < b.h; y += 3) for (let x = 0; x < b.w; x += 3) for (let k = 0; k < 3; k++) {
+        count++;
+        if (Math.abs(want[((y + b.y) * W + x + b.x) * 3 + k] - f.px[(y * b.w + x) * 3 + k]) > 60) bad++;
+      }
+    }
+    assert.ok(bad / count < 0.02, `ちがう画素 ${(bad / count * 100).toFixed(2)}%`);
+    await page.tap('#again');
+    assert.deepEqual(await read(), b, '設定にもどると枠が消えた');
+    await page.tap('#crop-reset');
+    assert.deepEqual(await read(), { x: 0, y: 0, w: 640, h: 400 });
+    await page.context().close();
+  });
+}
+
+check('コマ数・速さ・大きさ・くり返し・フェードを、まとめて変えられる', async () => {
+  const page = await newPage();
+  await pick(page, rec);
+  await sceneIs(page, 'ready');
+  await trimTo(page, 4, 6);
+  await page.locator('[name=fps][value="20"]').tap();
+  await page.locator('[name=speed][value="0.5"]').tap();
+  await page.locator('[name=plays][value="2"]').tap();
+  await page.locator('#size button').first().tap();           // 4分の1 → 5分の1
+  await page.tap('summary:has-text("フェード")');
+  await page.tap('text=フェードアウトする');
+  await page.locator('[name=fade-color][value=free]').tap();
+  await page.fill('#fade-free', '#0058f8');
+  await page.locator('#fade-sheets button').last().tap();     // 5 → 6 枚
+  assert.equal(await page.textContent('#plan-size'), '512 × 320');
+  assert.equal(await page.textContent('#plan-length'), '5.0秒・46コマ');
+  await page.screenshot({ path: path.join(SHOTS, '11-fade.png'), fullPage: true });
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  await page.waitForFunction(() => document.getElementById('gif').naturalWidth === 512);
+  const { file } = await save(page, 'all.gif');
+  const gif = probeGif(file);
+  assert.deepEqual([gif.w, gif.h], [512, 320]);
+  assert.ok(Math.abs(gif.frames.at(-1).time + gif.frames.at(-1).duration - 5) < 0.011);
+  const raw = readFileSync(file);
+  assert.equal(raw.readUInt16LE(raw.indexOf('NETSCAPE2.0') + 13), 1);
+  const end = gif.frames.at(-1).px;
+  for (let i = 0; i < end.length; i += 3) assert.deepEqual([end[i], end[i + 1], end[i + 2]], [0, 0x58, 0xf8]);
+  const near = (f) => { let s = 0; for (let i = 0; i < f.px.length; i += 3) s += Math.abs(f.px[i]) + Math.abs(f.px[i + 1] - 0x58) + Math.abs(f.px[i + 2] - 0xf8); return s; };
+  const steps = gif.frames.slice(-7).map(near);
+  assert.ok(steps.every((v, i) => !i || v < steps[i - 1]), `だんだん近づいていない ${steps}`);
+  assert.deepEqual(page.problems, []);
+  await page.context().close();
+});
+
+check('絵をためない読み方（大きな設定のとき）でも、まったく同じGIFになる', async () => {
+  const make = async (init) => {
+    const page = await newPage({ init });
+    await pick(page, rec);
+    await sceneIs(page, 'ready');
+    await trimTo(page, 1, 4);
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    const bytes = readFileSync((await save(page, `keep${init ? 1 : 0}.gif`)).file);
+    await page.context().close();
+    return bytes;
+  };
+  const [normal, streamed] = await Promise.all([make(), make(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...r) { return post.call(this, m.type === 'convert' ? { ...m, keepLimit: 0 } : m, ...r); };
+  })]);
+  assert.ok(normal.equals(streamed));
 });
 
 check('中止するとすぐ戻り、もう一度変換できる', async () => {

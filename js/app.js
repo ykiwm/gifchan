@@ -1,10 +1,16 @@
 // 画面の動き。どの場面を出すかは <main data-scene="..."> で切り替える。
 import { Cancelled, convert, probe } from './convert.js';
+import { createCrop } from './crop.js';
+import { fadeDelays, planFrames } from './encode.js';
 import { describeProblem } from './messages.js';
 import { chooseDivisor, shrunkSize } from './shrink.js';
+import { createStepper } from './stepper.js';
+import { createTrim } from './trim.js';
 
-const MAX_SIDE = 800;
-const DEFAULTS = { fps: 10, maxSeconds: 10, loop: 0 };
+const MAX_SIDE = 800;                 // 大きさの初期値は、長辺がこれ以下に収まる最大
+const MIN_SIDE = 32;                  // これより小さくは縮めさせない
+const MAX_SECONDS = 10;
+const HEAVY_PIXELS = 80e6;            // 画素の総数がこれを超えたら、重いと知らせる
 const RUNNING_MARK = 'gifchan-running';
 
 const $ = (id) => document.getElementById(id);
@@ -58,16 +64,100 @@ async function open(chosen) {
   release(videoUrl);
   videoUrl = URL.createObjectURL(chosen);
   $('video').src = videoUrl;
-
-  const long = info.duration > DEFAULTS.maxSeconds + 0.05;
-  $('video-size').textContent = formatSize(info.width, info.height);
-  $('video-length').textContent = formatSeconds(info.duration);
-  $('long-note').hidden = !long;
-  const n = chooseDivisor(info.width, info.height, MAX_SIDE);
-  const out = shrunkSize(info.width, info.height, n);
-  $('plan-size').textContent = `${formatSize(out.width, out.height)}（${n === 1 ? '元のまま' : `${n}分の1`}）`;
-  $('plan-length').textContent = formatSeconds(Math.min(info.duration, DEFAULTS.maxSeconds));
+  $('video').playbackRate = $('video').defaultPlaybackRate = Number(picked('speed'));
+  $('long-note').hidden = info.duration <= MAX_SECONDS + 0.05;
+  divisor = null;
+  crop.open(info.width, info.height);
+  trim.open(info.duration);
+  refresh();
   show('ready');
+}
+
+// ---- 設定 ----
+
+const picked = (name) => document.querySelector(`[name=${name}]:checked`).value;
+const seconds = (cs) => `${(cs / 100).toFixed(2)}秒`;
+
+const trim = createTrim({ root: $('trim'), video: $('video'), maxSeconds: MAX_SECONDS, onChange: refresh });
+const crop = createCrop({
+  stage: $('stage'),
+  frame: $('crop-frame'),
+  steppers: { x: $('crop-x'), y: $('crop-y'), width: $('crop-width'), height: $('crop-height') },
+  reset: $('crop-reset'),
+  onChange: refresh,
+});
+
+// 大きさは「n分の1」の n で決まる。null の間は、切り抜いた範囲に合わせて自動で選ぶ
+let divisor = null;
+const sizeStep = createStepper($('size'), {
+  label: '大きさ',
+  // 「＋」で大きくなるように、n にマイナスを付けた数で持つ
+  format: (v) => (v === -1 ? '元のまま' : `${-v}分の1`),
+  onInput: (v) => { divisor = -v; refresh(); },
+});
+
+const fadeSteps = {
+  sheets: createStepper($('fade-sheets'), { label: '枚数', min: 2, max: 15, value: 5, format: (v) => `${v}枚`, onInput: refresh }),
+  sheetCs: createStepper($('fade-each'), { label: '1枚の表示時間', min: 2, max: 100, value: 10, format: seconds, onInput: refresh }),
+  holdCs: createStepper($('fade-hold'), { label: '止める時間', min: 10, max: 500, step: 10, value: 50, format: seconds, onInput: refresh }),
+};
+
+function fadeOptions() {
+  if (!$('fade').checked) return null;
+  const hex = picked('fade-color') === 'free' ? $('fade-free').value : picked('fade-color');
+  return {
+    sheets: fadeSteps.sheets.value,
+    sheetCs: fadeSteps.sheetCs.value,
+    holdCs: fadeSteps.holdCs.value,
+    color: [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)),
+  };
+}
+
+/** 今の設定をひとまとめにする。これがそのまま裏方への注文書になる。 */
+function readOptions() {
+  const { width, height } = crop.box;
+  return {
+    start: trim.start,
+    end: trim.end,
+    crop: crop.box,
+    divisor: divisor ?? chooseDivisor(width, height, MAX_SIDE),
+    fps: Number(picked('fps')),
+    speed: Number(picked('speed')),
+    plays: Number(picked('plays')),
+    fade: fadeOptions(),
+    smooth: picked('shrink') === 'smooth',
+    dither: $('dither').checked,
+  };
+}
+
+/** 設定が変わるたびに、できあがりの予定と、部品どうしのつじつまを直す。 */
+function refresh() {
+  if (!info) return;
+  const { width, height } = crop.box;
+  const smallest = Math.max(1, Math.floor(Math.max(width, height) / MIN_SIDE));
+  if (divisor > smallest) divisor = smallest;
+  const o = readOptions();
+  sizeStep.set({ min: -smallest, max: -1, value: -o.divisor });
+
+  const out = shrunkSize(width, height, o.divisor);
+  const plan = planFrames(o);
+  const fade = o.fade ? fadeDelays(o.fade) : [];
+  const cs = plan.reduce((sum, f) => sum + f.delayCs, 0) + fade.reduce((sum, d) => sum + d, 0);
+  $('plan-size').textContent = formatSize(out.width, out.height);
+  $('plan-length').textContent = `${formatSeconds(cs / 100)}・${plan.length + fade.length}コマ`;
+  $('heavy-note').hidden = out.width * out.height * plan.length <= HEAVY_PIXELS;
+
+  $('fade-fields').disabled = !o.fade;
+  $('fade-free-row').hidden = picked('fade-color') !== 'free';
+  $('fade-preview').replaceChildren(...fade.map((_, i) => {
+    const chip = document.createElement('i');
+    chip.style.background = `color-mix(in srgb, rgb(${o.fade.color}) ${((i + 1) / fade.length) * 100}%, #3cbcfc)`;
+    return chip;
+  }));
+}
+for (const input of document.querySelectorAll('.settings input')) input.addEventListener('input', refresh);
+for (const input of document.querySelectorAll('[name=speed]')) {
+  input.addEventListener('input', () => { $('video').playbackRate = $('video').defaultPlaybackRate = Number(input.value); });
 }
 
 // ---- 変換 ----
@@ -91,12 +181,7 @@ async function start() {
   mark(true);
   const awake = await keepScreenOn();
   try {
-    const result = await convert(file, info, {
-      ...DEFAULTS,
-      divisor: chooseDivisor(info.width, info.height, MAX_SIDE),
-      smooth: document.querySelector('[name=shrink]:checked').value === 'smooth',
-      dither: $('dither').checked,
-    }, { signal, onProgress: ({ phase, ratio }) => progress(phase, ratio) });
+    const result = await convert(file, info, readOptions(), { signal, onProgress: ({ phase, ratio }) => progress(phase, ratio) });
     finish(result);
   } catch (e) {
     if (!(e instanceof Cancelled)) fail(e);
@@ -113,7 +198,7 @@ function progress(phase, ratio) {
   $('bar').value = percent;
 }
 
-function finish({ blob, width, height, frameCount }) {
+function finish({ blob, width, height, frameCount, lengthCs }) {
   release(gifUrl);
   gifUrl = URL.createObjectURL(blob);
   const img = $('gif');
@@ -122,7 +207,7 @@ function finish({ blob, width, height, frameCount }) {
   img.src = gifUrl;
   $('gif-size').textContent = formatSize(width, height);
   $('gif-bytes').textContent = formatBytes(blob.size);
-  $('gif-frames').textContent = `${frameCount}コマ`;
+  $('gif-length').textContent = `${formatSeconds(lengthCs / 100)}・${frameCount}コマ`;
   const save = $('save');
   save.href = gifUrl;
   save.download = `${file.name.replace(/\.[^.]*$/, '') || 'gifchan'}.gif`;

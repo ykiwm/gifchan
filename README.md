@@ -6,7 +6,7 @@
 
 - 動画もGIFも、端末の外へは送りません。変換はすべて端末の中で行います
 - 一度開けば、ネットにつながっていなくても使えます
-- 今できること: 動画を選ぶ → 変換 → プレビュー → 保存（これから作るものは [PLAN.md](PLAN.md)）
+- 今できること: 時間の切り出し、範囲の切り抜き、コマ数・速さ・大きさ・くり返しの調整、終わりのフェードアウト（これから作るものは [PLAN.md](PLAN.md)）
 
 ## ホーム画面への追加（Android版Chrome）
 
@@ -24,10 +24,11 @@
 | ファイル | 役目 |
 |---|---|
 | `index.html` `css/style.css` `js/app.js` | 画面と、その動き |
+| `js/trim.js` `js/crop.js` `js/stepper.js` | 時間の帯、切り抜きの枠、「−／＋」ボタン |
 | `js/messages.js` | 困ったときに出す文 |
 | `js/convert.js` | 画面と裏方の橋渡し |
 | `js/worker.js` | 裏方。動画から絵を取り出す |
-| `js/shrink.js` `js/quantize.js` `js/gif.js` `js/encode.js` | 縮小、減色、GIFの書き出し、全体のまとめ |
+| `js/shrink.js` `js/quantize.js` `js/gif.js` `js/encode.js` | 縮小、減色、GIFの書き出し、全体のまとめ（フェードもここ） |
 | `sw.js` | オフライン係 |
 | `vendor/mediabunny/` | 動画を読むライブラリ（MPL-2.0、無改変で同梱） |
 | `tools/make-icons.py` | アイコンを作る |

@@ -4,12 +4,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
-import { encodeGif, planFrames } from '../js/encode.js';
+import { GifMaker, fadeDelays, fadePalette, planFrames } from '../js/encode.js';
 import { GifWriter } from '../js/gif.js';
 
 const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 let seed = 1;
 const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+
+function encodeGif({ frames, width, height, dither, plays, fade }) {
+  const gif = new GifMaker({ width, height, dither, plays });
+  frames.forEach((f) => gif.count(f.pixels));
+  frames.forEach((f) => gif.write(f.pixels, f.delayCs));
+  if (fade) gif.fadeOut(fade);
+  return { blob: gif.finish(), colors: gif.palette.length / 3, writtenFrames: gif.gif.frameCount, palette: gif.palette };
+}
 
 async function decode(blob, width, height) {
   const input = Buffer.from(await blob.arrayBuffer());
@@ -47,13 +55,52 @@ test('縮小: 整数倍に拡大したドット絵は、最近傍で元どおり
   }
 });
 
-test('時刻の割りふり: 最初の10秒だけ、合計時間がずれない', () => {
-  const p = planFrames({ duration: 25, fps: 10, maxSeconds: 10 });
+test('時刻の割りふり: 切り出した所だけを、等間隔に取り出す', () => {
+  const p = planFrames({ end: 10, fps: 10 });
   assert.equal(p.length, 100);
   assert.ok(p.every((f) => f.delayCs === 10));
-  assert.equal(planFrames({ duration: 0.01, fps: 10, maxSeconds: 10 }).length, 1);
-  const q = planFrames({ duration: 10, fps: 15, maxSeconds: 10 });
-  assert.equal(q.reduce((s, f) => s + f.delayCs, 0), 1000);
+  assert.equal(planFrames({ end: 0.01, fps: 10 }).length, 1);
+  const q = planFrames({ start: 2.5, end: 4, fps: 10 });
+  assert.deepEqual([q.length, q[0].time, +q[14].time.toFixed(6)], [15, 2.5, 3.9]);
+});
+
+test('時刻の割りふり: どのコマ数と速さでも、合計時間が合い、短すぎるコマが出ない', () => {
+  for (const fps of [5, 10, 15, 20, 30]) for (const speed of [0.5, 1, 1.5, 2]) {
+    const p = planFrames({ start: 1, end: 7, fps, speed });
+    const total = p.reduce((s, f) => s + f.delayCs, 0);
+    assert.ok(Math.abs(total - 600 / speed) <= 2, `${fps}コマ ${speed}倍: ${total}`);
+    assert.ok(p.every((f) => f.delayCs >= 2));
+    assert.ok(p.at(-1).time < 7);
+    if (fps * speed <= 50) assert.equal(p.length, fps * 6);
+  }
+});
+
+test('くり返し: ずっと・1回・3回の書き分け', async () => {
+  const count = async (plays) => {
+    const { blob } = encodeGif({ frames: [{ pixels: new Uint32Array(4).fill(rgba(1, 2, 3)), delayCs: 10 }], width: 2, height: 2, plays });
+    const b = Buffer.from(await blob.arrayBuffer());
+    const i = b.indexOf('NETSCAPE2.0');
+    return i < 0 ? null : b.readUInt16LE(i + 13);
+  };
+  assert.deepEqual([await count(0), await count(1), await count(3)], [0, null, 2]);
+});
+
+test('フェード: 20・40・60・80・100%で色が変わり、最後は完全にその色になる', async () => {
+  const w = 32, h = 32, table = [rgba(200, 100, 0), rgba(0, 50, 250), rgba(255, 255, 255)];
+  const a = Uint32Array.from({ length: w * h }, (_, i) => table[i % 3]), b = a.map((_, i) => table[(i >> 2) % 3]);
+  for (const color of [[0, 0, 0], [255, 255, 255], [10, 200, 30]]) {
+    const { blob } = encodeGif({ frames: [a, b].map((pixels) => ({ pixels, delayCs: 10 })), width: w, height: h, fade: { sheets: 5, sheetCs: 7, holdCs: 50, color } });
+    const got = await decode(blob, w, h);
+    assert.equal(got.length, 7);
+    assert.deepEqual(await delays(blob), [10, 10, 7, 7, 7, 7, 50]);
+    assert.deepEqual([got[0], got[1]], [a, b]);
+    for (let k = 1; k <= 5; k++) got[1 + k].forEach((c, i) => {
+      const src = [b[i] & 255, (b[i] >> 8) & 255, (b[i] >> 16) & 255];
+      assert.equal(c, rgba(...src.map((v, j) => Math.round(v + (color[j] - v) * k / 5))));
+    });
+  }
+  assert.deepEqual([...fadePalette(Uint8Array.of(9, 8, 7), [1, 2, 3], 1)], [1, 2, 3]);
+  assert.equal(fadeDelays({ sheets: 15, sheetCs: 2, holdCs: 10 }).length, 15);
 });
 
 test('255色以下なら、色も絵も1画素も変わらない', async () => {

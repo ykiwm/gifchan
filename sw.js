@@ -2,7 +2,7 @@
 // 扱うのはこのアプリ自身のファイルだけ。動画や GIF はここを通らない。
 //
 // ★ 部品を 1 つでも変えたら VERSION を新しくする（変えないと端末に新しい版が届かない）
-const VERSION = '1';
+const VERSION = '2';
 const PREFIX = 'gifchan-';            // 同じ住所にあるほかのアプリの保存物と混ざらないための名札
 const CACHE = `${PREFIX}v${VERSION}`;
 
@@ -12,11 +12,14 @@ const FILES = [
   'css/style.css',
   'js/app.js',
   'js/convert.js',
+  'js/crop.js',
   'js/encode.js',
   'js/gif.js',
   'js/messages.js',
   'js/quantize.js',
   'js/shrink.js',
+  'js/stepper.js',
+  'js/trim.js',
   'js/worker.js',
   'vendor/mediabunny/mediabunny.min.js',
   'icons/icon-192.png',
