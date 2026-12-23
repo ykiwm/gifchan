@@ -2,7 +2,7 @@
   "id": "./",
   "name": "GIFちゃん",
   "short_name": "GIFちゃん",
-  "description": "画面録画の動画を、端末の中だけでGIFアニメに変える道具",
+  "description": "画面録画の動画をGIFアニメに変えたり、GIFアニメを編集したりする道具。すべて端末の中だけで行う",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
@@ -13,7 +13,7 @@
     "action": "share-target",
     "method": "POST",
     "enctype": "multipart/form-data",
-    "params": { "files": [{ "name": "video", "accept": ["video/*"] }] }
+    "params": { "files": [{ "name": "video", "accept": ["video/*", "image/gif"] }] }
   },
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },

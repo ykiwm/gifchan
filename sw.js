@@ -1,8 +1,8 @@
 // オフライン係（Service Worker）。アプリの部品を端末に保存し、ネットが無くても開けるようにする。
-// 共有メニューから渡された動画も、ここが端末の中で受け止めて画面へ渡す。外へは送らない。
+// 共有メニューから渡された動画や GIF も、ここが端末の中で受け止めて画面へ渡す。外へは送らない。
 //
 // ★ 部品を 1 つでも変えたら VERSION を新しくする（変えないと端末に新しい版が届かない）
-const VERSION = '6';
+const VERSION = '7';
 const PREFIX = 'gifchan-';            // 同じ住所にあるほかのアプリの保存物と混ざらないための名札
 const CACHE = `${PREFIX}v${VERSION}`;
 
@@ -44,22 +44,23 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-// ---- 共有された動画の受け渡し ----
+// ---- 共有された動画や GIF の受け渡し ----
+// どちらも 'video' という名札で届く。名札を変えると、古い版をホーム画面に置いたままの端末から受け取れなくなる。
 // 保存はせず、画面が取りに来るまでのわずかな間だけ手元に持つ。
 
 const SHARE_PATH = new URL('share-target', self.registration.scope).pathname;
-let held = null;                      // { video, taken }
+let held = null;                      // { file, taken }
 
 async function receive(request) {
-  let video = null;
+  let file = null;
   try {
-    video = (await request.formData()).getAll('video').find((f) => f instanceof File && f.size > 0) ?? null;
+    file = (await request.formData()).getAll('video').find((f) => f instanceof File && f.size > 0) ?? null;
   } catch { /* 読めなければ、画面側が「受け取れませんでした」と出す */ }
   held?.taken();
   let taken;
   const done = new Promise((resolve) => { taken = resolve; });
-  held = { video, taken };
-  // 画面が開くまでに係が眠ると動画を忘れてしまうので、受け渡しが済むまで（最長 1 分）起きている
+  held = { file, taken };
+  // 画面が開くまでに係が眠るとファイルを忘れてしまうので、受け渡しが済むまで（最長 1 分）起きている
   const wait = Promise.race([done, new Promise((resolve) => { setTimeout(resolve, 60000); })]);
   return { response: Response.redirect(new URL('./?shared', self.registration.scope), 303), wait };
 }
@@ -67,7 +68,7 @@ async function receive(request) {
 self.addEventListener('message', (event) => {
   if (event.data === 'skip-waiting') self.skipWaiting();
   if (event.data === 'take-shared') {
-    event.ports[0].postMessage(held?.video ?? null);
+    event.ports[0].postMessage(held?.file ?? null);
     held?.taken();
     held = null;
   }

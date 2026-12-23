@@ -481,6 +481,27 @@ check('共有メニューから渡された動画を、端末の中だけで受�
   await page.context().close();
 });
 
+check('共有メニューから渡されたGIFも、端末の中だけで受け取って開く', async () => {
+  assert.deepEqual(SHARE.params.files[0].accept, ['video/*', 'image/gif']);
+  const page = await newPage();
+  const before = requests.length;
+  await shareTo(page, anime);
+  await sceneIs(page, 'ready');
+  assert.equal(page.url(), URL_);
+  assert.equal(await page.textContent('#plan-length'), '2.2秒・12コマ');
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  const { file, suggested } = await save(page, 'shared-anime.gif');
+  assert.equal(suggested, 'anime-edit.gif');
+  assertExact(probeGif(file), [...Array(12).keys()]);
+  await shareTo(page, small);                                  // 続けて動画を共有すれば、動画として開く
+  await sceneIs(page, 'ready');
+  assert.equal(await page.isVisible('#fps'), true);
+  assert.deepEqual(requests.slice(before).filter((r) => !r.startsWith('GET')), [], 'GIFがサーバーへ送られた');
+  assert.deepEqual(page.problems, []);
+  await page.context().close();
+});
+
 check('共有を受け取れなかったら、理由と対処を出す', async () => {
   const page = await newPage();
   await page.waitForSelector('#offline:not([hidden])');

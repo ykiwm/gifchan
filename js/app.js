@@ -369,10 +369,10 @@ try {
 if (shared) {
   history.replaceState(null, '', './');   // 開き直したときに、もう一度受け取ろうとしないように
   show('checking');
-  takeShared().then((video) => (video ? open(video) : fail({ code: 'share' })));
+  takeShared().then((sent) => (sent ? open(sent) : fail({ code: 'share' })));
 }
 
-/** 動画は、いったんオフライン係（sw.js）が端末の中で預かっている。それを受け取る。 */
+/** 動画や GIF は、いったんオフライン係（sw.js）が端末の中で預かっている。それを受け取る。 */
 function takeShared() {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
