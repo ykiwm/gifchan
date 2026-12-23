@@ -24,21 +24,21 @@
   <button id="update-now" class="button small" type="button">切り替える</button>
 </div>
 
-<input id="file" type="file" accept="video/*" hidden>
+<input id="file" type="file" accept="video/*,image/gif" hidden>
 
 <main data-scene="start">
 
   <section data-for="start">
-    <div class="screen empty"><p>画面録画の動画を、<br>GIFアニメに変えます</p></div>
+    <div class="screen empty"><p>画面録画の動画を、<br>GIFアニメに変えます<br><br>GIFアニメを開いて、<br>編集することもできます</p></div>
     <div class="side">
-      <button class="button primary" type="button" data-pick>動画を選ぶ</button>
+      <button class="button primary" type="button" data-pick>動画・GIFを選ぶ</button>
       <p class="hint">ホーム画面に追加すると、録画の「共有」から「GIFちゃん」を選んで開くこともできます。</p>
       <p class="hint">動画もGIFも、この端末の外へは送りません。</p>
     </div>
   </section>
 
   <section data-for="checking">
-    <div class="screen empty"><p role="status">動画を調べています…</p></div>
+    <div class="screen empty"><p role="status">ファイルを調べています…</p></div>
     <div class="side"></div>
   </section>
 
@@ -47,6 +47,7 @@
       <div class="viewport">
         <div id="stage" class="stage">
           <video id="video" muted playsinline preload="auto"></video>
+          <canvas id="gif-source" hidden></canvas>
           <div class="shade"><div id="crop-frame" class="crop-frame"></div></div>
         </div>
       </div>
@@ -67,10 +68,12 @@
       </div>
     </div>
     <div class="side">
-      <p id="long-note" class="note" hidden>一度にGIFにできるのは<strong>10秒まで</strong>です。はじめは最初の10秒を選んでいます。使う所は、動画の下の帯で変えられます。</p>
+      <p id="long-note" class="note" hidden>一度にGIFにできるのは<strong id="long-limit"></strong>です。はじめは最初の<span id="long-now"></span>を選んでいます。使う所は、絵の下の帯で変えられます。</p>
       <dl>
         <div><dt>できるGIF</dt><dd><span id="plan-size"></span><br><span id="plan-length"></span></dd></div>
       </dl>
+      <p id="gif-note" class="hint" hidden>元のコマと表示時間を、そのまま使います。コマを消したり時間を変えたりするのは、「GIFを作る」の後の「コマを編集する」でできます。</p>
+      <p id="clear-note" class="note" hidden>このGIFには透明な所があります。できるGIFでは黒くなります。</p>
       <p id="edit-note" class="hint" hidden></p>
       <p id="heavy-note" class="hint" hidden>大きめの設定です。変換の時間と、ファイル容量が増えます。</p>
       <button id="convert" class="button primary" type="button">GIFに変える</button>
@@ -78,7 +81,7 @@
         <details open>
           <summary>動きと大きさ</summary>
           <div class="row"><span>大きさ</span><div id="size"></div></div>
-          <fieldset class="chips">
+          <fieldset id="fps" class="chips">
             <legend>1秒のコマ数</legend>
             <label><input type="radio" name="fps" value="5"><span>5</span></label>
             <label><input type="radio" name="fps" value="10" checked><span>10</span></label>
@@ -103,7 +106,7 @@
         </details>
         <details>
           <summary>切り抜き</summary>
-          <p class="hint">動画の上の金色の枠を、指で動かします。細かい位置は下のボタンで合わせます（数は、元の動画のピクセル）。</p>
+          <p class="hint">絵の上の金色の枠を、指で動かします。細かい位置は下のボタンで合わせます（数は、元の絵のピクセル）。</p>
           <div class="row"><span>左の位置</span><div id="crop-x"></div></div>
           <div class="row"><span>上の位置</span><div id="crop-y"></div></div>
           <div class="row"><span>幅</span><div id="crop-width"></div></div>
@@ -137,7 +140,7 @@
           <label class="choice"><input type="checkbox" id="dither"><span>ディザ<small>点々で色を混ぜ、色の段差を目立たなくする</small></span></label>
         </details>
       </div>
-      <button class="button" type="button" data-pick>別の動画を選ぶ</button>
+      <button class="button" type="button" data-pick>別のファイルを選ぶ</button>
     </div>
   </section>
 
@@ -167,7 +170,7 @@
       <p id="saved-note" class="note" role="status" hidden>「ダウンロード」フォルダに保存します。Chromeの通知からも開けます。</p>
       <button id="edit" class="button" type="button">コマを編集する</button>
       <button id="again" class="button" type="button">設定にもどる</button>
-      <button class="button" type="button" data-pick>別の動画を選ぶ</button>
+      <button class="button" type="button" data-pick>別のファイルを選ぶ</button>
     </div>
   </section>
 
@@ -228,8 +231,8 @@
         <h2>ためしてみること</h2>
         <ul id="problem-fixes"></ul>
       </div>
-      <button class="button primary" type="button" data-pick>動画を選ぶ</button>
-      <button id="retry" class="button" type="button">同じ動画でもう一度</button>
+      <button class="button primary" type="button" data-pick>動画・GIFを選ぶ</button>
+      <button id="retry" class="button" type="button">同じファイルでもう一度</button>
       <p id="problem-code" class="hint"></p>
     </div>
   </section>

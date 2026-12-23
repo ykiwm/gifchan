@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
-import { GifMaker, editPlan, measureGif, pickBands, fadeDelays, fadePalette, planFrames, thinFrames } from '../js/encode.js';
+import { GifMaker, editPlan, measureGif, pickBands, fadeDelays, fadePalette, longestSpan, planFrames, planGifFrames, thinFrames } from '../js/encode.js';
 import { GifWriter } from '../js/gif.js';
 
 const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
@@ -72,6 +72,40 @@ test('時刻の割りふり: どのコマ数と速さでも、合計時間が合
     assert.ok(p.every((f) => f.delayCs >= 2));
     assert.ok(p.at(-1).time < 7);
     if (fps * speed <= 50) assert.equal(p.length, fps * 6);
+  }
+});
+
+const gifFrames = (delays) => { let cs = 0; return delays.map((delayCs) => { const f = { time: cs / 100, delayCs }; cs += delayCs; return f; }); };
+const sum = (list) => list.reduce((s, v) => s + v, 0);
+
+test('GIFの予定: 元のコマと表示時間を、そのまま引き継ぐ', () => {
+  const src = gifFrames([7, 30, 3, 500, 2]);
+  const plan = (o) => planGifFrames(src, o).map((f) => [f.index, f.delayCs]);
+  assert.deepEqual(plan({ start: 0, end: 5.42 }), [[0, 7], [1, 30], [2, 3], [3, 500], [4, 2]]);
+  assert.deepEqual(plan({ start: 0.1, end: 1.4 }), [[1, 27], [2, 3], [3, 100]], '端にかかったコマは、かかった分だけ');
+  assert.deepEqual(plan({ start: 1, end: 1.1 }), [[3, 10]]);
+  assert.deepEqual(plan({ start: 0, end: 5.42, speed: 0.5 }).map((f) => f[1]), [14, 60, 6, 1000, 4]);
+});
+
+test('GIFの予定: どの速さと範囲でも、合計時間が合い、短すぎるコマが出ない', () => {
+  for (const base of [[2], [3], [4, 3], [2, 9, 30], [10]]) for (const speed of [0.5, 1, 1.5, 2]) for (const [start, end] of [[0, 6], [0.3, 4.1], [2, 2.1]]) {
+    const all = [];
+    while (sum(all) < 600) all.push(...base);
+    all[all.length - 1] -= sum(all) - 600;
+    if (all.at(-1) < 2) continue;
+    const p = planGifFrames(gifFrames(all), { start, end, speed });
+    assert.equal(sum(p.map((f) => f.delayCs)), Math.round(Math.round((end - start) * 100) / speed));
+    assert.ok(p.every((f, i) => f.delayCs >= 2 && (!i || f.index > p[i - 1].index)));
+  }
+});
+
+test('長さの上限: どこを切り出しても、コマ数が上限をこえない', () => {
+  assert.equal(longestSpan(gifFrames([10, 1000, 5]), 3), 10.15);
+  const src = gifFrames(Array.from({ length: 300 }, (_, i) => (i % 40 < 20 ? 3 : 12)));
+  const total = sum(src.map((f) => f.delayCs)) / 100, span = longestSpan(src, 50);
+  assert.ok(span > 1 && span < total);
+  for (let start = 0; start + span <= total; start += 0.1) {
+    assert.ok(planGifFrames(src, { start, end: start + span }).length <= 50);
   }
 });
 

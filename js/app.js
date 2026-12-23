@@ -1,22 +1,27 @@
 // 画面の動き。どの場面を出すかは <main data-scene="..."> で切り替える。
 import { Cancelled, convert, createSizer, probe } from './convert.js';
 import { createCrop } from './crop.js';
-import { editPlan, fadeDelays, planFrames } from './encode.js';
+import { editPlan, fadeDelays, longestSpan, makePlan } from './encode.js';
 import { createFrameEditor } from './frames.js';
 import { describeProblem } from './messages.js';
+import { GifPlayer } from './player.js';
 import { chooseDivisor, shrunkSize } from './shrink.js';
 import { createStepper } from './stepper.js';
 import { createTrim } from './trim.js';
 
 const MAX_SIDE = 800;                 // 大きさの初期値は、長辺がこれ以下に収まる最大
 const MIN_SIDE = 32;                  // これより小さくは縮めさせない
-const MAX_SECONDS = 10;
+const MAX_SECONDS = 60;               // 一度に GIF にできる、動画の長さ（決めたわけは PLAN.md の段9）
+const FIRST_SECONDS = 20;             // 動画を開いたとき、はじめに選んでおく長さ
+const MAX_FRAMES = 1800;              // 元が GIF のときは、長さではなくコマ数で限る（1 コマを長く止めた作品もあるため）
 const SIZE_GOAL = 1024 * 1024;         // note に貼れる目安。編集中、超えていたら知らせる
 const HEAVY_PIXELS = 80e6;            // 画素の総数がこれを超えたら、重いと知らせる
 const RUNNING_MARK = 'gifchan-running';
 
 const $ = (id) => document.getElementById(id);
 const main = document.querySelector('main');
+const gifPlayer = new GifPlayer($('gif-source'));
+const players = [$('video'), gifPlayer];
 
 let file = null, info = null, job = null, videoUrl = null, gifUrl = null;
 let edits = null;                     // コマの編集 { key, changes }。key は、どんな予定に対する編集か
@@ -25,7 +30,7 @@ let sizer = null;                     // コマの編集中に容量を見積も
 
 function show(scene) {
   main.dataset.scene = scene;
-  if (scene !== 'ready') $('video').pause();
+  if (scene !== 'ready') for (const p of players) p.pause();
 }
 
 const formatSeconds = (s) => `${s.toFixed(1)}秒`;
@@ -41,11 +46,11 @@ function release(url) {
   return null;
 }
 
-// ---- 動画を選ぶ ----
+// ---- 動画か GIF を選ぶ ----
 
 $('file').addEventListener('change', (e) => {
   const chosen = e.target.files[0];
-  e.target.value = '';          // 同じ動画をもう一度選んでも反応するように
+  e.target.value = '';          // 同じファイルをもう一度選んでも反応するように
   if (chosen) open(chosen);
 });
 for (const b of document.querySelectorAll('[data-pick]')) b.addEventListener('click', () => $('file').click());
@@ -67,14 +72,33 @@ async function open(chosen) {
     return;
   }
 
-  release(videoUrl);
-  videoUrl = URL.createObjectURL(chosen);
-  $('video').src = videoUrl;
-  $('video').playbackRate = $('video').defaultPlaybackRate = Number(picked('speed'));
-  $('long-note').hidden = info.duration <= MAX_SECONDS + 0.05;
-  divisor = null;
+  const fromGif = info.route === 'gif';
+  videoUrl = release(videoUrl);
+  gifPlayer.close();
+  $('video').removeAttribute('src');
+  $('video').load();
+  if (fromGif) {
+    gifPlayer.open(chosen, info).catch((e) => console.warn('GIFのプレビュー', e));
+  } else {
+    videoUrl = URL.createObjectURL(chosen);
+    $('video').src = videoUrl;
+  }
+  setPlaybackRate();
+  setPlays(info);
+  $('video').hidden = fromGif;
+  $('gif-source').hidden = $('gif-note').hidden = $('clear-note').hidden = !fromGif;
+  if (!info.clear) $('clear-note').hidden = true;
+  $('fps').hidden = fromGif;
+  $('convert').textContent = fromGif ? 'GIFを作る' : 'GIFに変える';
+
+  const max = fromGif ? longestSpan(info.frames, MAX_FRAMES) : MAX_SECONDS;
+  const first = fromGif ? max : FIRST_SECONDS;
+  $('long-note').hidden = info.duration <= first + 0.05;
+  $('long-limit').textContent = fromGif ? `${MAX_FRAMES}コマまで` : `${MAX_SECONDS}秒まで`;
+  $('long-now').textContent = formatSeconds(first);
+  divisor = fromGif ? 1 : null;
   crop.open(info.width, info.height);
-  trim.open(info.duration);
+  trim.open({ player: fromGif ? gifPlayer : $('video'), seconds: info.duration, max, first });
   refresh();
   show('ready');
 }
@@ -84,7 +108,21 @@ async function open(chosen) {
 const picked = (name) => document.querySelector(`[name=${name}]:checked`).value;
 const seconds = (cs) => `${(cs / 100).toFixed(2)}秒`;
 
-const trim = createTrim({ root: $('trim'), video: $('video'), maxSeconds: MAX_SECONDS, onChange: refresh });
+/** プレビューの再生も、「速さ」の設定に合わせる。 */
+function setPlaybackRate() {
+  for (const p of players) p.playbackRate = p.defaultPlaybackRate = Number(picked('speed'));
+}
+
+/** GIF を開いたら、くり返しの回数は元の GIF に合わせる。次に動画を開いたら「ずっと」にもどす。 */
+let playsFromGif = false;
+function setPlays({ route, plays }) {
+  if (route !== 'gif' && !playsFromGif) return;
+  playsFromGif = route === 'gif';
+  const input = document.querySelector(`[name=plays][value="${plays}"]`) ?? document.querySelector('[name=plays][value="0"]');
+  input.checked = true;
+}
+
+const trim = createTrim({ root: $('trim'), players, onChange: refresh });
 const crop = createCrop({
   stage: $('stage'),
   frame: $('crop-frame'),
@@ -160,7 +198,7 @@ function refresh() {
   sizeStep.set({ min: -smallest, max: -1, value: -o.divisor });
 
   const out = shrunkSize(width, height, o.divisor);
-  const plan = editPlan(planFrames(o), o.edits).filter((f) => !f.removed);
+  const plan = editPlan(makePlan(info, o), o.edits).filter((f) => !f.removed);
   const note = editNote(o);
   $('edit-note').textContent = note;
   $('edit-note').hidden = !note;
@@ -180,7 +218,7 @@ function refresh() {
 }
 for (const input of document.querySelectorAll('.settings input')) input.addEventListener('input', refresh);
 for (const input of document.querySelectorAll('[name=speed]')) {
-  input.addEventListener('input', () => { $('video').playbackRate = $('video').defaultPlaybackRate = Number(input.value); });
+  input.addEventListener('input', setPlaybackRate);
 }
 
 // ---- 変換 ----
@@ -195,7 +233,7 @@ $('cancel').addEventListener('click', () => {
   show(cameFrom);
 });
 
-const PHASES = { read: '動画から絵を取り出しています', encode: '色をまとめて、GIFを書いています' };
+const PHASES = { read: '絵を取り出しています', encode: '色をまとめて、GIFを書いています' };
 
 async function start() {
   job?.abort();
@@ -208,7 +246,7 @@ async function start() {
   try {
     const options = readOptions();
     const result = await convert(file, info, options, { signal, onProgress: ({ phase, ratio }) => progress(phase, ratio) });
-    const plan = planFrames(options);
+    const plan = makePlan(info, options);
     const kept = editPlan(plan, options.edits).flatMap((f, i) => (f.removed ? [] : [i]));
     made = { key: planKey(options), plan, kept, bytes: result.blob.size, thumbs: result.thumbs, sizing: result.sizing };
     dropSizer();
@@ -241,7 +279,9 @@ function finish({ blob, width, height, frameCount, lengthCs }) {
   $('gif-length').textContent = `${formatSeconds(lengthCs / 100)}・${frameCount}コマ`;
   const save = $('save');
   save.href = gifUrl;
-  save.download = `${file.name.replace(/\.[^.]*$/, '') || 'gifchan'}.gif`;
+  // 元が GIF なら、元のファイルと見分けがつくように名前を変える
+  const name = file.name.replace(/\.[^.]*$/, '') || 'gifchan';
+  save.download = info.route === 'gif' ? `${name.replace(/-edit$/, '')}-edit.gif` : `${name}.gif`;
   $('saved-note').hidden = true;
   show('done');
 }

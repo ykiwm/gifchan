@@ -1,5 +1,5 @@
 // 時間の切り出し。帯の上の 2 つのつまみで、使う始まりと終わりを決める。
-// 長さは最長 maxSeconds。超えるように動かすと、反対側のつまみがついてくる。
+// 長さは最長 maxSeconds（ファイルを開くたびに決まる）。超えるように動かすと、反対側のつまみがついてくる。
 import { createStepper } from './stepper.js';
 
 const MIN_SECONDS = 0.1;
@@ -11,14 +11,19 @@ export function formatClock(s) {
   return `${Math.floor(t / 600)}:${String(Math.floor(t / 10) % 60).padStart(2, '0')}.${t % 10}`;
 }
 
-export function createTrim({ root, video, maxSeconds, onChange }) {
+/** @param players 絵を映す役。<video> と、それと同じ操作ができる GifPlayer。どちらを使うかは open で決める */
+export function createTrim({ root, players, onChange }) {
   const $ = (name) => root.querySelector(`[data-trim=${name}]`);
   const track = $('track'), range = $('range'), head = $('head'), play = $('play');
-  let start = 0, end = 0, duration = 0;
+  let start = 0, end = 0, duration = 0, maxSeconds = 0;
+  let video = players[0];
+  const listen = (type, fn) => { for (const p of players) p.addEventListener(type, () => { if (p === video) fn(); }); };
 
+  // 0.1 秒きざみにそろえる。いちばん右だけは、端数のある本当の長さを使う
+  const neat = (v) => (v >= duration ? duration : tidy(v));
   const steps = {
-    start: createStepper($('start'), { label: '始まり', step: 0.1, format: formatClock, onInput: (v) => set('start', v) }),
-    end: createStepper($('end'), { label: '終わり', step: 0.1, format: formatClock, onInput: (v) => set('end', v) }),
+    start: createStepper($('start'), { label: '始まり', step: 0.1, format: formatClock, onInput: (v) => set('start', neat(v)) }),
+    end: createStepper($('end'), { label: '終わり', step: 0.1, format: formatClock, onInput: (v) => set('end', neat(v)) }),
   };
 
   // ---- 値を変える ----
@@ -67,7 +72,7 @@ export function createTrim({ root, video, maxSeconds, onChange }) {
     video.currentTime = wanted;
     wanted = null;
   }
-  video.addEventListener('seeked', () => { seekWanted(); drawHead(); });
+  listen('seeked', () => { seekWanted(); drawHead(); });
 
   // ---- 再生は、選んだ所だけをくり返す ----
   play.addEventListener('click', () => {
@@ -79,9 +84,9 @@ export function createTrim({ root, video, maxSeconds, onChange }) {
     play.textContent = video.paused ? '▶' : '❚❚';
     play.setAttribute('aria-label', video.paused ? '再生' : '一時停止');
   };
-  video.addEventListener('play', () => { showPlaying(); requestAnimationFrame(watch); });
-  video.addEventListener('pause', showPlaying);
-  video.addEventListener('ended', () => { video.currentTime = start; video.play().catch(() => {}); });
+  listen('play', () => { showPlaying(); requestAnimationFrame(watch); });
+  listen('pause', showPlaying);
+  listen('ended', () => { video.currentTime = start; video.play().catch(() => {}); });
   function watch() {
     if (video.paused) return;
     if (video.currentTime >= end && !video.seeking) video.currentTime = start;
@@ -112,7 +117,7 @@ export function createTrim({ root, video, maxSeconds, onChange }) {
   for (const which of ['start', 'end']) {
     drag($(`${which}-grip`), (at) => {
       const gap = (which === 'start' ? start : end) - at;
-      return (now) => set(which, now + gap >= duration ? duration : tidy(now + gap));
+      return (now) => set(which, neat(now + gap));
     });
   }
   const scrub = (at) => { peek(clamp(at, 0, duration)); return (now) => peek(clamp(now, 0, duration)); };
@@ -128,10 +133,14 @@ export function createTrim({ root, video, maxSeconds, onChange }) {
   return {
     get start() { return start; },
     get end() { return end; },
-    open(seconds) {
+    /** @param max 使える最長の秒数 @param first はじめに選んでおく秒数 */
+    open({ player, seconds, max, first }) {
+      video = player;
       duration = seconds;
+      maxSeconds = max;
+      showPlaying();
       start = 0;
-      end = Math.min(duration, maxSeconds);
+      end = Math.min(duration, first);
       head.hidden = false;
       draw();
       peek(0);

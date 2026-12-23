@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { GifWriter } from '../js/gif.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -69,6 +70,7 @@ const server = createServer((req, res) => {
   if (p.endsWith('/')) p += 'index.html';
   try {
     let body = readFileSync(path.join(ROOT, p));
+    if (p === '/js/app.js') body = String(body).replace(/((MAX|FIRST)_SECONDS =) \d+/g, '$1 10').replace(/(MAX_FRAMES =) \d+/, '$1 100');
     if (nextVersion && p === '/sw.js') body = String(body).replace(/VERSION = '.*?'/, "VERSION = 'next'");
     res.writeHead(200, { 'content-type': TYPES[p.split('.').pop()] ?? 'text/plain' }).end(body);
   } catch { res.writeHead(404).end(); }
@@ -170,7 +172,7 @@ function colorError(gif) {
 
 // ---- ここから試験 ----
 console.log('動画を作っています…');
-const LONG = 750;   // 12.5 秒
+const LONG = 750;   // 12.5 秒。はじめに選ばれる長さと上限は、試験では 10 秒にして配る
 const x264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '16M', '-bf', '0'];
 const rec = await makeVideo('Screenrecorder-2026.12.22.mp4', LONG, [...x264, '-g', '600']);
 const small = await makeVideo('short.mp4', 120, [...x264, '-g', '60'], { drop: false, scale: 1 });
@@ -183,6 +185,29 @@ const audio = path.join(TMP, 'audio.mp4');
 execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=d=1', '-c:a', 'aac', audio]);
 const junk = path.join(TMP, 'junk.mp4');
 writeFileSync(junk, Buffer.alloc(5000, 7));
+// 編集のもとにする GIF。色はちょうどの値、表示時間はまちまち、くり返しは 2 回
+const GIF_DELAYS = [7, 30, 10, 3, 100, 12, 12, 12, 5, 9, 11, 13];
+async function makeGif(name, frames, delays, plays = 2) {
+  const palette = Uint8Array.from(NES.flat());
+  const at = new Map(NES.map((c, i) => [c.join(), i]));
+  const gif = new GifWriter({ width: W, height: H, palette, transparent: NES.length, plays });
+  for (let n = 0; n < frames; n++) {
+    const px = scene(n * 6);
+    gif.addFrame({ indices: Uint8Array.from({ length: W * H }, (_, i) => at.get(`${px[i * 3]},${px[i * 3 + 1]},${px[i * 3 + 2]}`)), delayCs: delays[n % delays.length] });
+  }
+  const out = path.join(TMP, name);
+  writeFileSync(out, Buffer.from(await gif.finish().arrayBuffer()));
+  return out;
+}
+const anime = await makeGif('anime.gif', 12, GIF_DELAYS);
+const longGif = await makeGif('long.gif', 130, [5]);
+const instant = await makeGif('instant.gif', 5, [0], 0);          // 表示時間 0 の GIF
+const cutGif = path.join(TMP, 'cut.gif');
+writeFileSync(cutGif, readFileSync(anime).subarray(0, readFileSync(anime).length * 0.6));
+const junkGif = path.join(TMP, 'junk.gif');
+writeFileSync(junkGif, Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(3000, 7)]));
+const clearGif = path.join(TMP, 'clear.gif');                     // 透明な背景の上を、赤い四角が動く
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black@0:s=32x32:r=10:d=0.5,format=rgba', '-f', 'lavfi', '-i', 'color=red:s=8x8:r=10:d=0.5', '-filter_complex', '[0][1]overlay=x=n*4:y=12:format=auto,split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse', clearGif]);
 const cut = path.join(TMP, 'cut.mp4');
 writeFileSync(cut, readFileSync(rec).subarray(0, readFileSync(rec).length >> 1));
 
@@ -637,6 +662,148 @@ for (const [name, limit] of [['ふつうの設定', null], ['絵の一部だけ�
   });
 }
 
+const cs = (gif) => gif.frames.map((f) => Math.round(f.duration * 100));
+/** GIF の各コマが、元の絵（番号は 6 とび）と 1 画素も違わないか。 */
+function assertExact(gif, numbers) {
+  assert.deepEqual(gif.frames.map((f) => readBar(f.px, gif.w) / 6), numbers);
+  gif.frames.forEach((f, i) => assert.ok(scene(numbers[i] * 6).equals(f.px), `${i + 1}コマ目の色が元とちがう`));
+}
+
+for (const [name, width, height] of [['縦', 800, 1280], ['横', 1280, 730]]) {
+  check(`GIFの編集（${name}向き）: そのまま作れば、絵も表示時間も元と同じ。消す・切り抜く・フェードも効く`, async () => {
+    const page = await newPage({ width, height });
+    await pick(page, anime);
+    await sceneIs(page, 'ready');
+    assert.equal(await page.isVisible('#fps'), false);
+    assert.equal(await page.isVisible('#long-note'), false);
+    assert.equal(await page.isVisible('#clear-note'), false);
+    assert.equal(await page.isVisible('#video'), false);
+    assert.equal(await page.textContent('#size output'), '元のまま');
+    assert.equal(await page.isChecked('[name=plays][value="2"]'), true);
+    assert.equal(await page.textContent('#plan-length'), '2.2秒・12コマ');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(SHOTS, `16-gif-ready-${width}.png`) });
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    const same = await save(page, `same${width}.gif`);
+    assert.equal(same.suggested, 'anime-edit.gif');
+    const gif = probeGif(same.file);
+    assert.deepEqual(cs(gif), GIF_DELAYS);
+    assertExact(gif, [...Array(12).keys()]);
+    const raw = readFileSync(same.file);
+    assert.equal(raw.readUInt16LE(raw.indexOf('NETSCAPE2.0') + 13), 1);
+
+    await page.tap('#edit');
+    await sceneIs(page, 'edit');
+    await page.locator('.tile').nth(1).tap();
+    await page.tap('#edit-remove');
+    await page.locator('.tile').nth(4).tap();
+    await page.tap('#edit-quick [value="20"]');
+    await page.screenshot({ path: path.join(SHOTS, `17-gif-edit-${width}.png`) });
+    await page.tap('#edit-apply');
+    await sceneIs(page, 'done');
+    const edited = probeGif((await save(page, `edited${width}.gif`)).file);
+    assert.deepEqual(cs(edited), [7, 10, 3, 20, 12, 12, 12, 5, 9, 11, 13]);
+    assertExact(edited, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+    await page.tap('#again');
+    await page.tap('summary:has-text("切り抜き")');
+    await page.locator('#crop-height button').first().tap();
+    await page.tap('summary:has-text("フェード")');
+    await page.tap('text=フェードアウトする');
+    await page.locator('#size button').first().tap();
+    await page.locator('[name=speed][value="2"]').tap();
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    const all = probeGif((await save(page, `all${width}.gif`)).file);
+    assert.deepEqual([all.w, all.h], [320, 199]);
+    assert.ok(all.frames.at(-1).px.every((v) => v === 0), '最後が黒くない');
+
+    await pick(page, small);                                   // 動画にもどしても、いつもどおり使える
+    await sceneIs(page, 'ready');
+    assert.equal(await page.isVisible('#fps'), true);
+    assert.equal(await page.isVisible('#gif-source'), false);
+    assert.equal(await page.isChecked('[name=plays][value="0"]'), true);
+    assert.equal(await page.textContent('#convert'), 'GIFに変える');
+    assert.deepEqual(page.problems, []);
+    await page.context().close();
+  });
+}
+
+check('GIFのプレビュー: 帯の時刻のコマが映り、再生は選んだ所をくり返す', async () => {
+  const page = await newPage();
+  await pick(page, anime);
+  await sceneIs(page, 'ready');
+  const shown = () => page.evaluate(([bits, cell]) => {
+    const c = document.getElementById('gif-source'), { data } = c.getContext('2d').getImageData(0, cell / 2, c.width, 1);
+    let n = 0;
+    for (let b = 0; b < bits; b++) if (data[(b * cell + cell / 2) * 4] > 127) n |= 1 << b;
+    return n / 6;
+  }, [BITS, CELL]);
+  await page.waitForTimeout(200);
+  assert.equal(await shown(), 0);
+  await trimTo(page, 0.4, 1.8);                                // 0.37〜0.47 秒は 2 番、終わりの手前 1.75 秒は 6 番か 7 番
+  await page.waitForTimeout(200);
+  const last = await shown();
+  let t = 0; const at = GIF_DELAYS.map((d) => (t += d) - d);
+  assert.equal(last, at.findLastIndex((v) => v <= 175));
+  await page.tap('[data-trim=play]');
+  const seen = [];
+  for (let i = 0; i < 60; i++) { seen.push(await shown()); await page.waitForTimeout(50); }
+  const from = at.findLastIndex((v) => v <= 40), to = at.findLastIndex((v) => v <= 180);
+  assert.ok(seen.slice(3).every((n) => n >= from && n <= to), `選んだ所の外が映った ${seen}`);
+  assert.ok(seen.some((n, i) => i > 3 && n < seen[i - 1]), `くり返していない ${seen}`);
+  await page.tap('[data-trim=play]');
+  const still = await shown();
+  await page.waitForTimeout(300);
+  assert.equal(await shown(), still, '止まらない');
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  const gif = probeGif((await save(page, 'part.gif')).file);
+  assert.deepEqual(cs(gif), [7, 3, 100, 12, 12, 6]);
+  assert.deepEqual(page.problems, []);
+  await page.context().close();
+});
+
+check('長いGIFは、上限のコマ数におさまる所だけを選ぶ（試験の上限は100コマ）', async () => {
+  const page = await newPage();
+  await pick(page, longGif);
+  await sceneIs(page, 'ready');
+  assert.match(await page.textContent('#long-note'), /100コマまで.*最初の4\.9秒/);
+  const count = async () => Number((await page.textContent('#plan-length')).match(/(\d+)コマ/)[1]);
+  assert.equal(await count(), 98);
+  await swipe(page, '[data-trim=range]', 100);
+  assert.ok(await count() <= 100);
+  await page.context().close();
+});
+
+check('表示時間0のGIFは、見えているとおり0.1秒ずつとして扱う', async () => {
+  const page = await newPage();
+  await pick(page, instant);
+  await sceneIs(page, 'ready');
+  assert.equal(await page.textContent('#plan-length'), '0.5秒・5コマ');
+  assert.equal(await page.isChecked('[name=plays][value="0"]'), true);
+  await page.context().close();
+});
+
+check('透明な所のあるGIFは、黒くなると知らせ、前のコマの跡も残らない', async () => {
+  const page = await newPage();
+  await pick(page, clearGif);
+  await sceneIs(page, 'ready');
+  assert.equal(await page.isVisible('#clear-note'), true);
+  await page.screenshot({ path: path.join(SHOTS, '18-gif-clear.png') });
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  const gif = probeGif((await save(page, 'clear-out.gif')).file);
+  assert.equal(gif.frames.length, 5);
+  for (const f of gif.frames) {
+    let red = 0;
+    for (let i = 0; i < f.px.length; i += 3) if (f.px[i] > 200) red++;
+    assert.equal(red, 64);
+  }
+  await page.context().close();
+});
+
 check('コマの編集を中止すると、編集の画面にもどる', async () => {
   const page = await newPage();
   await pick(page, rec);
@@ -676,7 +843,7 @@ check('中止するとすぐ戻り、もう一度変換できる', async () => {
   await page.context().close();
 });
 
-for (const [name, file, title] of [['こわれたファイル', junk, /開けません/], ['音だけのファイル', audio, /絵が入っていない/], ['途中で切れた録画', cut, /開けません/]]) {
+for (const [name, file, title] of [['こわれたファイル', junk, /開けません/], ['こわれたGIF', junkGif, /GIFは開けません/], ['途中で切れたGIF', cutGif, /GIFは開けません/], ['音だけのファイル', audio, /絵が入っていない/], ['途中で切れた録画', cut, /開けません/]]) {
   check(`${name}は、理由と対処を出す`, async () => {
     const page = await newPage();
     await pick(page, file);

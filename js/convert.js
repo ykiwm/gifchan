@@ -1,4 +1,4 @@
-// 画面側と裏方（Worker）の橋渡し。動画を調べる probe と、変換する convert の 2 つを使う。
+// 画面側と裏方（Worker）の橋渡し。動画や GIF を調べる probe と、変換する convert の 2 つを使う。
 
 const problem = (code, detail = '') => Object.assign(new Error(code), { code, detail });
 
@@ -105,6 +105,7 @@ export async function probe(file, { signal } = {}) {
 
 export async function convert(file, info, options, { signal, onProgress } = {}) {
   const job = { type: 'convert', file, info, options };
+  if (info.route === 'gif') return runWorker({ ...job, route: 'gif' }, { signal, onProgress });
   if (info.route === 'decoder') {
     try {
       return await runWorker({ ...job, route: 'decoder' }, { signal, onProgress });

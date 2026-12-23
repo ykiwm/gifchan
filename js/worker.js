@@ -1,11 +1,13 @@
 // 裏方（Worker）。重い計算を画面とは別の場所で行い、変換中も画面を固まらせない。
 //
-// 絵の取り出し方は 2 通り:
+// 絵の取り出し方は 3 通り:
 //   'decoder' : mediabunny + WebCodecs。頭から順に 1 回だけ読むので速い。ふだんはこちら
 //   'player'  : 画面側の <video> に「この時刻の絵を」と 1 枚ずつ頼む。decoder が使えない動画用の控え
+//   'gif'     : 元が GIF のとき。ブラウザの ImageDecoder で、元のコマを順にほどく
 import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from '../vendor/mediabunny/mediabunny.min.js';
 import { chooseDivisor, shrink, shrunkSize } from './shrink.js';
-import { GifMaker, editPlan, pickBands, planFrames } from './encode.js';
+import { GifMaker, editPlan, makePlan, pickBands } from './encode.js';
+import { paint } from './player.js';
 
 // 時刻の端数で 1 つ前の絵を拾わないための、ごくわずかな上乗せ（0.5 ミリ秒）
 const NUDGE = 0.0005;
@@ -54,6 +56,8 @@ async function openTrack(input) {
 }
 
 async function probe(file) {
+  // 名前や種類の札は当てにならないので、中身の先頭で見分ける
+  if ((await file.slice(0, 4).text()) === 'GIF8') return probeGif(file);
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const track = await openTrack(input);
@@ -71,9 +75,58 @@ async function probe(file) {
   }
 }
 
+// 表示時間が 0〜0.01 秒の GIF は、ブラウザなどでは 0.1 秒で再生される。見えているとおりの速さに合わせる
+const shownDelay = (cs) => (cs < 2 ? 10 : cs);
+
+async function openGif(file) {
+  if (!self.ImageDecoder) throw problem('nogif');
+  const decoder = new ImageDecoder({ data: await file.arrayBuffer(), type: 'image/gif' });
+  try {
+    await decoder.tracks.ready;
+    await decoder.completed;          // ここまで待つと、コマの総数が確定する
+    return { decoder, count: decoder.tracks.selectedTrack.frameCount };
+  } catch (e) {
+    decoder.close();
+    throw problem('gif', e);
+  }
+}
+
+/** GIF を頭から全部ほどいて、コマごとの表示時間を調べる。 */
+async function probeGif(file) {
+  const { decoder, count } = await openGif(file);
+  try {
+    const frames = [];
+    let width, height, clear = false, cs = 0;
+    for (let i = 0; i < count; i++) {
+      const { image } = await decoder.decode({ frameIndex: i });
+      if (i === 0) {
+        [width, height] = [image.displayWidth, image.displayHeight];
+        const ctx = new OffscreenCanvas(width, height).getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        clear = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer).some((c) => c >>> 24 < 255);
+      }
+      const delayCs = shownDelay(Math.round(image.duration / 10000));
+      image.close();
+      frames.push({ time: cs / 100, delayCs });
+      cs += delayCs;
+    }
+    if (!frames.length) throw problem('gif');
+    const repeat = decoder.tracks.selectedTrack.repetitionCount;
+    return {
+      route: 'gif', width, height, duration: cs / 100, frames,
+      plays: Number.isFinite(repeat) ? repeat + 1 : 0,     // 0 はずっと
+      clear,                                               // 透明な所がある
+    };
+  } catch (e) {
+    throw codeOf(e) === 'unknown' ? problem('gif', e) : e;
+  } finally {
+    decoder.close();
+  }
+}
+
 async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT, sizingLimit = SIZING_LIMIT }) {
-  const { start, end, crop, fps, speed, divisor, smooth, dither, plays, fade, edits } = options;
-  const plan = editPlan(planFrames({ start, end, fps, speed }), edits);
+  const { crop, divisor, smooth, dither, plays, fade, edits } = options;
+  const plan = editPlan(makePlan(info, options), edits);
   const size = shrunkSize(crop.width, crop.height, divisor);
 
   const canvas = new OffscreenCanvas(info.width, info.height);
@@ -87,8 +140,7 @@ async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT, siz
       const { data } = ctx.getImageData(crop.x, crop.y, crop.width, crop.height);
       use(shrink(new Uint32Array(data.buffer), crop.width, crop.height, divisor, smooth), i++);
     };
-    const read = route === 'decoder' ? readWithDecoder : readWithPlayer;
-    await read(file, plan.map((p) => p.time), ctx, info, got);
+    await READERS[route](file, plan, ctx, info, got);
   };
 
   const gif = new GifMaker({ ...size, dither, plays });
@@ -140,14 +192,14 @@ function report(phase, ratio) {
   self.postMessage({ type: 'progress', phase, ratio });
 }
 
-async function readWithDecoder(file, times, ctx, info, got) {
+async function readWithDecoder(file, plan, ctx, info, got) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const track = await openTrack(input);
     const start = await track.getFirstTimestamp();
     const sink = new VideoSampleSink(track);
     let seen = false;
-    for await (const sample of sink.samplesAtTimestamps(times.map((t) => start + t + NUDGE))) {
+    for await (const sample of sink.samplesAtTimestamps(plan.map((p) => start + p.time + NUDGE))) {
       // 絵が無い時刻は、前の絵が画面に出続けているのと同じ
       if (sample) {
         try { sample.draw(ctx, 0, 0, info.width, info.height); seen = true; } finally { sample.close(); }
@@ -165,14 +217,30 @@ async function readWithDecoder(file, times, ctx, info, got) {
 }
 
 let frameArrived = null;
-async function readWithPlayer(_file, times, ctx, info, got) {
-  for (const t of times) {
+async function readWithPlayer(_file, plan, ctx, info, got) {
+  for (const { time } of plan) {
     const bitmap = await new Promise((resolve) => {
       frameArrived = resolve;
-      self.postMessage({ type: 'need', time: t + NUDGE });
+      self.postMessage({ type: 'need', time: time + NUDGE });
     });
     ctx.drawImage(bitmap, 0, 0, info.width, info.height);
     bitmap.close();
     got();
   }
 }
+
+async function readWithGif(file, plan, ctx, _info, got) {
+  const { decoder } = await openGif(file);
+  try {
+    for (const { index } of plan) {
+      paint(ctx, (await decoder.decode({ frameIndex: index })).image);
+      got();
+    }
+  } catch (e) {
+    throw codeOf(e) === 'unknown' ? problem('gif', e) : e;
+  } finally {
+    decoder.close();
+  }
+}
+
+const READERS = { decoder: readWithDecoder, player: readWithPlayer, gif: readWithGif };

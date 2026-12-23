@@ -20,6 +20,43 @@ export function planFrames({ start = 0, end, fps, speed = 1 }) {
   return Array.from({ length: count }, (_, i) => ({ time: start + i / rate, delayCs: cs(i + 1) - cs(i) }));
 }
 
+/**
+ * GIF を元にするときの予定。元のコマと表示時間を、そのまま引き継ぐ（speed が 1 で、全部を使う場合）。
+ * 使う時間の端にかかったコマは、かかった分だけ見せる。短くなりすぎるコマは飛ばし、その時間を次へ回す。
+ * @param frames 元のコマ [{ time, delayCs }] @returns {{index:number, time:number, delayCs:number}[]}
+ */
+export function planGifFrames(frames, { start = 0, end, speed = 1 }) {
+  const from = Math.round(start * 100), to = Math.round(end * 100);
+  const plan = [];
+  let at = 0, seen = 0, given = 0;       // at: 元の時刻 / seen: 使った元の時間 / given: 割りふった表示時間
+  for (const [index, { time, delayCs }] of frames.entries()) {
+    const used = Math.min(to, at + delayCs) - Math.max(from, at);
+    at += delayCs;
+    if (used <= 0) continue;
+    seen += used;
+    const cs = Math.round(seen / speed) - given;
+    if (cs < MIN_DELAY) continue;
+    plan.push({ index, time, delayCs: cs });
+    given += cs;
+  }
+  const rest = Math.round(seen / speed) - given;
+  if (plan.length) plan.at(-1).delayCs += rest;
+  else plan.push({ index: 0, time: 0, delayCs: MIN_DELAY });
+  return plan;
+}
+
+/** どこを切り出してもコマ数が max 以下に収まる、いちばん長い時間（0.1 秒きざみ）。全部で max 以下なら、全体の長さ */
+export function longestSpan(frames, max) {
+  const last = frames.at(-1);
+  if (frames.length <= max) return last.time + last.delayCs / 100;
+  let span = Infinity;
+  for (let i = 0; i + max - 1 < frames.length; i++) span = Math.min(span, frames[i + max - 1].time - frames[i].time);
+  return Math.max(0.1, Math.floor(span * 10 + 0.001) / 10);
+}
+
+/** 元が動画か GIF かに合わせて、予定を立てる。info は probe の答え */
+export const makePlan = (info, options) => (info.frames ? planGifFrames(info.frames, options) : planFrames(options));
+
 /** 予定に、コマの編集（番号ごとの { removed, delayCs }）を重ねる。消したコマにも removed の印を付けて残す。 */
 export function editPlan(plan, edits = {}) {
   return plan.map((frame, i) => ({ ...frame, ...edits[i] }));

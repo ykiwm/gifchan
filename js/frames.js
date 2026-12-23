@@ -14,6 +14,11 @@ export function createFrameEditor({ measure, showSize, grid, summary, hint, mode
   let sizeTimer = 0;
   let nudging = false;     // 同じ選び方のまま時間を変え続けている間は、まとめて 1 回と数える
 
+  // コマが何百枚あっても軽いように、絵は一覧の中で見えそうになってから描く
+  const seen = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target } of entries) if (isIntersecting) { target.paint(); seen.unobserve(target); }
+  }, { root: grid.parentElement, rootMargin: '600px' });
+
   const chosen = () => items.filter((f) => f.selected);
   const kept = () => items.filter((f) => !f.removed);
   const byRange = () => mode.querySelector(':checked').value === 'range';
@@ -167,8 +172,10 @@ export function createFrameEditor({ measure, showSize, grid, summary, hint, mode
       nudging = false;
       items = plan.map((p, i) => {
         const canvas = Object.assign(document.createElement('canvas'), { width: thumbs.width, height: thumbs.height });
-        const pixels = new Uint8ClampedArray(thumbs.list[i].buffer);
-        canvas.getContext('2d').putImageData(new ImageData(pixels, thumbs.width, thumbs.height), 0, 0);
+        canvas.paint = () => {
+          const pixels = new Uint8ClampedArray(thumbs.list[i].buffer);
+          canvas.getContext('2d').putImageData(new ImageData(pixels, thumbs.width, thumbs.height), 0, 0);
+        };
         const number = Object.assign(document.createElement('b'), { textContent: i + 1 });
         const label = document.createElement('span');
         const tile = Object.assign(document.createElement('button'), { type: 'button', className: 'tile' });
@@ -177,6 +184,8 @@ export function createFrameEditor({ measure, showSize, grid, summary, hint, mode
         return { baseCs: p.delayCs, delayCs: p.delayCs, removed: false, selected: false, ...edits[i], tile, label };
       });
       grid.replaceChildren(...items.map((f) => f.tile));
+      seen.disconnect();
+      for (const canvas of grid.querySelectorAll('canvas')) seen.observe(canvas);
       grid.parentElement.scrollTop = 0;
       draw();
     },
