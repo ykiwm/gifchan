@@ -199,12 +199,22 @@
           <button class="flat" type="button" value="100">1秒</button>
         </div>
       </fieldset>
+      <details class="thin">
+        <summary>一定間隔で間引く</summary>
+        <div class="thin-body">
+          <div class="row"><span>残す</span><div id="thin-keep"></div></div>
+          <div class="row"><span>消す</span><div id="thin-drop"></div></div>
+          <label class="choice"><input type="checkbox" id="thin-add-time" checked><span>消した分の時間を足す<small>動きの速さが変わらない。外すと早送りになる</small></span></label>
+          <button id="thin-apply" class="flat" type="button"><span>間引く</span><small id="thin-preview"></small></button>
+        </div>
+      </details>
       <div class="edit-finish">
         <p id="edit-summary" class="total"></p>
         <button id="edit-apply" class="button primary" type="button">GIFを作り直す</button>
         <div class="pair">
           <button id="edit-back" class="flat" type="button">もどる</button>
-          <button id="edit-reset" class="flat" type="button">編集を全部取り消す</button>
+          <button id="edit-undo" class="flat" type="button">1つ取り消す</button>
+          <button id="edit-reset" class="flat" type="button">全部取り消す</button>
         </div>
       </div>
     </div>

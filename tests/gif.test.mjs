@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
-import { GifMaker, editPlan, fadeDelays, fadePalette, planFrames } from '../js/encode.js';
+import { GifMaker, editPlan, fadeDelays, fadePalette, planFrames, thinFrames } from '../js/encode.js';
 import { GifWriter } from '../js/gif.js';
 
 const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
@@ -79,6 +79,21 @@ test('コマの編集: 番号ごとの変更だけが、予定に重なる', () 
   const p = editPlan(planFrames({ end: 0.5, fps: 10 }), { 1: { removed: true, delayCs: 10 }, 3: { delayCs: 80 } });
   assert.deepEqual(p.map((f) => [!!f.removed, f.delayCs]), [[false, 10], [true, 10], [false, 10], [false, 80], [false, 10]]);
   assert.deepEqual(editPlan(p), p);
+});
+
+test('間引き: 残す・消すの間隔と、時間の足し方', () => {
+  const thin = (delays, keep, drop, addTime) => thinFrames(delays, { keep, drop, addTime }).map((f) => (f.removed ? '×' : f.delayCs));
+  const ten = Array(10).fill(10);
+  assert.deepEqual(thin(ten, 1, 1, true), [20, '×', 20, '×', 20, '×', 20, '×', 20, '×']);
+  assert.deepEqual(thin(ten, 1, 1, false), [10, '×', 10, '×', 10, '×', 10, '×', 10, '×']);
+  assert.deepEqual(thin(ten, 2, 1, true), [15, 15, '×', 15, 15, '×', 15, 15, '×', 10]);
+  assert.deepEqual(thin([10, 50, 10, 10], 1, 1, true), [60, '×', 20, '×']);
+  assert.deepEqual(thin([10], 1, 5, true), [10]);
+  for (const keep of [1, 2, 3, 7]) for (const drop of [1, 2, 5]) for (const n of [1, 9, 100]) {
+    const delays = Array.from({ length: n }, (_, i) => 3 + (i % 5));
+    const after = thinFrames(delays, { keep, drop, addTime: true }).filter((f) => !f.removed);
+    assert.equal(after.reduce((s, f) => s + f.delayCs, 0), delays.reduce((s, d) => s + d, 0), `${keep}残し${drop}消し ${n}コマ`);
+  }
 });
 
 test('くり返し: ずっと・1回・3回の書き分け', async () => {

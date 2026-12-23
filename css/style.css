@@ -206,9 +206,12 @@ fieldset:disabled .flat, fieldset:disabled .stepper button { opacity: 1; }
 .total { font-weight: 700; text-align: center; padding-bottom: 6px; }
 .edit-finish { display: flex; flex-direction: column; gap: 10px; }
 .pick-tools { display: flex; flex-direction: column; gap: 6px; }
+#thin-apply { width: 100%; min-height: 56px; }
+#thin-apply small { display: block; font-size: 14px; font-weight: 400; }
 @media (orientation: portrait) and (min-width: 700px) {
   [data-for=edit] .side { display: grid; grid-template-columns: 1fr 1fr; max-width: none; gap: 12px 28px; }
-  .edit-finish { grid-column: 1 / -1; }
+  .edit-finish, .thin { grid-column: 1 / -1; }
+  .thin-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; align-items: center; }
 }
 
 /* 角を 1 ドット欠いた、ドット絵ふうのボタン */

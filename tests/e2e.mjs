@@ -538,6 +538,59 @@ for (const [name, width, height] of [['縦', 800, 1150], ['横', 1280, 700]]) {
   });
 }
 
+for (const [name, width, height] of [['縦', 800, 1150], ['横', 1280, 700]]) {
+  check(`コマの間引き（${name}向き）: 半分に減らしても長さが変わらず、取り消しもできる`, async () => {
+    const page = await newPage({ width, height });
+    await pick(page, small);
+    await sceneIs(page, 'ready');
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    await page.tap('#edit');
+    const summary = () => page.textContent('#edit-summary');
+    const tile = (n) => page.locator('.tile').nth(n - 1);
+    assert.equal(await page.locator('#edit-undo').isDisabled(), true);
+    await tile(20).tap();                                      // 先に別の編集をしておく
+    await page.tap('#edit-quick [value="50"]');
+    await page.locator('#edit-time button').last().tap();
+    await tile(20).tap();
+    assert.equal(await summary(), '残り20コマ・2.4秒');
+    await page.tap('summary:has-text("間引く")');
+    await page.waitForTimeout(200);
+    await page.locator('#thin-apply').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(SHOTS, `14-thin-${width}.png`) });
+    assert.ok((await page.locator('#frames').locator('..').boundingBox()).height > 200, '一覧がつぶれた');
+    assert.equal(await page.textContent('#thin-preview'), '全部の20コマ → 10コマ');
+    await page.tap('text=消した分の時間を足す');
+    await page.tap('#thin-apply');
+    assert.equal(await summary(), '残り10コマ・1.0秒');          // 足さなければ短くなる（早送り）
+    await page.tap('#edit-undo');
+    assert.equal(await summary(), '残り20コマ・2.4秒');          // 間引きだけが取り消され、先の編集は残る
+    await page.tap('text=消した分の時間を足す');
+    await page.tap('[name=edit-mode][value=range]');
+    await tile(1).tap();
+    await tile(9).tap();
+    await page.locator('#thin-keep button').last().tap();      // 1〜9 だけを「2 残して 1 消す」
+    assert.equal(await page.textContent('#thin-preview'), '選んだ9コマ → 6コマ');
+    await page.tap('#thin-apply');
+    assert.equal(await summary(), '残り17コマ・2.4秒');
+    await page.tap('#edit-undo');
+    await page.locator('#thin-keep button').first().tap();
+    await page.tap('#thin-apply');
+    assert.equal(await summary(), '残り10コマ・2.4秒');
+    await page.tap('#edit-apply');
+    await sceneIs(page, 'done');
+    const gif = probeGif((await save(page, `thin${width}.gif`)).file);
+    assert.deepEqual(gif.frames.map((f) => readBar(f.px, gif.w) / 6 + 1), [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]);
+    assert.deepEqual(gif.frames.map((f) => Math.round(f.duration * 100)), [...Array(9).fill(20), 61]);
+    await page.tap('#edit');
+    await page.tap('#edit-reset');
+    await page.tap('#edit-undo');                              // 「全部取り消す」も取り消せる
+    assert.equal(await summary(), '残り10コマ・2.4秒');
+    assert.deepEqual(page.problems, []);
+    await page.context().close();
+  });
+}
+
 check('コマの編集を中止すると、編集の画面にもどる', async () => {
   const page = await newPage();
   await pick(page, rec);

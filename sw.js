@@ -2,7 +2,7 @@
 // 共有メニューから渡された動画も、ここが端末の中で受け止めて画面へ渡す。外へは送らない。
 //
 // ★ 部品を 1 つでも変えたら VERSION を新しくする（変えないと端末に新しい版が届かない）
-const VERSION = '3';
+const VERSION = '4';
 const PREFIX = 'gifchan-';            // 同じ住所にあるほかのアプリの保存物と混ざらないための名札
 const CACHE = `${PREFIX}v${VERSION}`;
 

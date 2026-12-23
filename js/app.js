@@ -250,9 +250,10 @@ const editor = createFrameEditor({
   tools: $('edit-tools'),
   time: $('edit-time'),
   quick: $('edit-quick'),
+  thin: { keep: $('thin-keep'), drop: $('thin-drop'), addTime: $('thin-add-time'), preview: $('thin-preview'), apply: $('thin-apply') },
   buttons: {
     all: $('edit-all'), none: $('edit-none'), remove: $('edit-remove'), restore: $('edit-restore'),
-    reset: $('edit-reset'), apply: $('edit-apply'),
+    undo: $('edit-undo'), reset: $('edit-reset'), apply: $('edit-apply'),
   },
 });
 $('edit').addEventListener('click', () => {

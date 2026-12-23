@@ -1,13 +1,16 @@
 // コマの編集。サムネイルの一覧から選んで、消したり表示時間を変えたりする。
 // ここで作るのは「どのコマをどう変えるか」の覚え書きだけ。GIF は裏方が作り直す。
+import { thinFrames } from './encode.js';
 import { createStepper } from './stepper.js';
 
 const seconds = (cs) => `${(cs / 100).toFixed(2)}秒`;
 
-export function createFrameEditor({ grid, summary, hint, mode, tools, time, quick, buttons }) {
+export function createFrameEditor({ grid, summary, hint, mode, tools, time, quick, thin, buttons }) {
   let items = [];          // { baseCs, delayCs, removed, selected, tile, label }
   let anchor = null;       // 範囲で選ぶときの、はじめのコマ
   let mixed = false;
+  let history = [];        // 「1つ取り消す」用の、変える前の状態
+  let nudging = false;     // 同じ選び方のまま時間を変え続けている間は、まとめて 1 回と数える
 
   const chosen = () => items.filter((f) => f.selected);
   const kept = () => items.filter((f) => !f.removed);
@@ -19,21 +22,55 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     onInput: setTime,
   });
 
+  const thinKeep = createStepper(thin.keep, { label: '残す数', min: 1, max: 20, value: 1, format: (v) => `${v}コマ`, onInput: draw });
+  const thinDrop = createStepper(thin.drop, { label: '消す数', min: 1, max: 20, value: 1, format: (v) => `${v}コマ`, onInput: draw });
+
+  function remember() {
+    history.push(items.map(({ delayCs, removed }) => ({ delayCs, removed })));
+    nudging = false;
+  }
+  function undo() {
+    history.pop().forEach((before, i) => Object.assign(items[i], before));
+    nudging = false;
+    draw();
+  }
+
+  /** 間引く相手（選んだコマ。選んでいなければ全部）と、間引いた後の姿 */
+  function planThin() {
+    const pool = chosen().length ? chosen() : items;
+    const targets = pool.filter((f) => !f.removed);
+    const after = thinFrames(targets.map((f) => f.delayCs), { keep: thinKeep.value, drop: thinDrop.value, addTime: thin.addTime.checked });
+    return { targets, after };
+  }
+  function applyThin() {
+    const { targets, after } = planThin();
+    remember();
+    targets.forEach((f, i) => Object.assign(f, after[i]));
+    for (const f of items) f.selected = false;
+    anchor = null;
+    draw();
+  }
+
   function setTime(cs) {
+    if (!nudging) remember();
+    nudging = true;
     for (const f of chosen()) f.delayCs = cs;
     draw();
   }
   function setRemoved(removed) {
+    remember();
     for (const f of chosen()) Object.assign(f, { removed, selected: false });
     draw();
   }
   function selectAll(selected) {
+    nudging = false;
     for (const f of items) f.selected = selected;
     anchor = null;
     draw();
   }
 
   function tap(index) {
+    nudging = false;
     if (!byRange()) {
       items[index].selected = !items[index].selected;
     } else if (anchor === null) {
@@ -66,10 +103,16 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     buttons.remove.disabled = selected.every((f) => f.removed);
     buttons.restore.disabled = !selected.some((f) => f.removed);
     buttons.reset.disabled = !Object.keys(changes()).length;
+    buttons.undo.disabled = !history.length;
     buttons.apply.disabled = !rest.length;
+    const { targets, after } = planThin();
+    const left = after.filter((f) => !f.removed).length;
+    thin.preview.textContent = `${selected.length ? '選んだ' : '全部の'}${targets.length}コマ → ${left}コマ`;
+    thin.apply.disabled = left === targets.length;
     if (selected.length) {
       mixed = selected.some((f) => f.delayCs !== selected[0].delayCs);
-      timeStep.set({ value: selected[0].delayCs });
+      const value = selected[0].delayCs;
+      timeStep.set({ max: Math.max(1000, value), value });   // 間引きで 10 秒を超えたコマも、そのまま見せる
     }
   }
 
@@ -89,7 +132,11 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
   buttons.none.addEventListener('click', () => selectAll(false));
   buttons.remove.addEventListener('click', () => setRemoved(true));
   buttons.restore.addEventListener('click', () => setRemoved(false));
+  thin.addTime.addEventListener('input', draw);
+  thin.apply.addEventListener('click', applyThin);
+  buttons.undo.addEventListener('click', undo);
   buttons.reset.addEventListener('click', () => {
+    remember();
     for (const f of items) Object.assign(f, { removed: false, delayCs: f.baseCs, selected: false });
     anchor = null;
     draw();
@@ -100,6 +147,8 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     /** @param plan 元の予定（planFrames の答え） @param edits 前回までの変更 @param thumbs 裏方が作った小さな絵 */
     open(plan, edits, thumbs) {
       anchor = null;
+      history = [];
+      nudging = false;
       items = plan.map((p, i) => {
         const canvas = Object.assign(document.createElement('canvas'), { width: thumbs.width, height: thumbs.height });
         const pixels = new Uint8ClampedArray(thumbs.list[i].buffer);

@@ -25,6 +25,25 @@ export function editPlan(plan, edits = {}) {
   return plan.map((frame, i) => ({ ...frame, ...edits[i] }));
 }
 
+/**
+ * 一定間隔の間引き（フレーム数削減）。「keep コマ残して drop コマ消す」を頭からくり返す。
+ * addTime なら、消したコマの表示時間を、同じ組の残したコマへ均等に足す。全体の長さは変わらない。
+ * @param {number[]} delays いまの表示時間 @returns {{removed:boolean, delayCs:number}[]}
+ */
+export function thinFrames(delays, { keep, drop, addTime }) {
+  const out = delays.map((delayCs, i) => ({ removed: i % (keep + drop) >= keep, delayCs }));
+  if (!addTime) return out;
+  for (let head = 0; head < out.length; head += keep + drop) {
+    const group = out.slice(head, head + keep + drop);
+    const lost = group.reduce((sum, f) => sum + (f.removed ? f.delayCs : 0), 0);
+    // 割り切れない端数は、合計がずれないように 1/100 秒ずつ振り分ける
+    group.slice(0, keep).forEach((f, i) => {
+      f.delayCs += Math.round((lost * (i + 1)) / keep) - Math.round((lost * i) / keep);
+    });
+  }
+  return out;
+}
+
 /** 色の表を、color（[赤, 緑, 青]）へ ratio だけ近づけた表を作る。1 なら全部その色になる。 */
 export function fadePalette(palette, color, ratio) {
   return palette.map((v, i) => Math.round(v + (color[i % 3] - v) * ratio));
