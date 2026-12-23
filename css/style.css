@@ -55,6 +55,7 @@ section { display: none; }
 [data-scene=ready] [data-for=ready],
 [data-scene=working] [data-for=working],
 [data-scene=done] [data-for=done],
+[data-scene=edit] [data-for=edit],
 [data-scene=problem] [data-for=problem] { display: flex; }
 
 /* 縦向き: 上に絵、下に操作 */
@@ -182,6 +183,32 @@ input[type=color] { width: 84px; height: 48px; padding: 4px; border: 0; backgrou
 /* 縦向き: 設定を下へ送っても、動画と帯は見えたままにする */
 @media (orientation: portrait) and (min-height: 900px) {
   .screen.editor { position: sticky; top: 0; z-index: 1; }
+}
+
+/* コマの編集。一覧だけがスクロールし、操作はいつも見えている */
+[data-for=edit] { height: 100%; }
+.screen.frames-box { display: block; place-items: normal; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
+.tile { position: relative; display: block; padding: 0 0 30px; border: 4px solid transparent; background: #3a323c; color: var(--cream); font: inherit; font-size: 15px; cursor: pointer; touch-action: manipulation; }
+.tile canvas { display: block; width: 100%; max-height: 180px; object-fit: contain; image-rendering: pixelated; }
+.tile b, .tile span { position: absolute; bottom: 2px; font-variant-numeric: tabular-nums; }
+.tile b { left: 6px; }
+.tile span { right: 6px; }
+.tile[aria-pressed=true] { border-color: var(--gold); background: var(--gold); color: var(--ink); }
+.tile.removed canvas { opacity: .2; }
+.tile.removed span { font-weight: 700; }
+.tile.removed::before { content: "×"; position: absolute; inset: 0 0 30px; display: grid; place-items: center; font-size: 56px; line-height: 1; color: var(--cream); }
+
+.pair { display: flex; gap: 8px; }
+.flat { flex: 1; min-height: 48px; padding: 4px 8px; border: 0; background: var(--cream-dark); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; touch-action: manipulation; }
+.flat:disabled { opacity: .45; }
+fieldset:disabled .flat, fieldset:disabled .stepper button { opacity: 1; }
+.total { font-weight: 700; text-align: center; padding-bottom: 6px; }
+.edit-finish { display: flex; flex-direction: column; gap: 10px; }
+.pick-tools { display: flex; flex-direction: column; gap: 6px; }
+@media (orientation: portrait) and (min-width: 700px) {
+  [data-for=edit] .side { display: grid; grid-template-columns: 1fr 1fr; max-width: none; gap: 12px 28px; }
+  .edit-finish { grid-column: 1 / -1; }
 }
 
 /* 角を 1 ドット欠いた、ドット絵ふうのボタン */

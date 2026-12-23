@@ -4,13 +4,15 @@
 //   'decoder' : mediabunny + WebCodecs。頭から順に 1 回だけ読むので速い。ふだんはこちら
 //   'player'  : 画面側の <video> に「この時刻の絵を」と 1 枚ずつ頼む。decoder が使えない動画用の控え
 import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from '../vendor/mediabunny/mediabunny.min.js';
-import { shrink, shrunkSize } from './shrink.js';
-import { GifMaker, planFrames } from './encode.js';
+import { chooseDivisor, shrink, shrunkSize } from './shrink.js';
+import { GifMaker, editPlan, planFrames } from './encode.js';
 
 // 時刻の端数で 1 つ前の絵を拾わないための、ごくわずかな上乗せ（0.5 ミリ秒）
 const NUDGE = 0.0005;
 // 絵をためておいてよい量。これを超える設定では、ためずに動画を 2 回読む（時間はかかるがメモリを食わない）
 const KEEP_LIMIT = 300 * 1024 * 1024;
+// コマの編集で見せる、小さな絵の長辺
+const THUMB_SIDE = 240;
 
 const problem = (code, cause) => Object.assign(new Error(code), { code, cause });
 
@@ -19,7 +21,8 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'probe') {
       self.postMessage({ type: 'done', result: await probe(data.file) });
     } else if (data.type === 'convert') {
-      self.postMessage({ type: 'done', result: await convert(data) });
+      const result = await convert(data);
+      self.postMessage({ type: 'done', result }, result.thumbs.list.map((t) => t.buffer));
     } else if (data.type === 'frame') {
       frameArrived?.(data.bitmap);
     }
@@ -67,8 +70,8 @@ async function probe(file) {
 }
 
 async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT }) {
-  const { start, end, crop, fps, speed, divisor, smooth, dither, plays, fade } = options;
-  const plan = planFrames({ start, end, fps, speed });
+  const { start, end, crop, fps, speed, divisor, smooth, dither, plays, fade, edits } = options;
+  const plan = editPlan(planFrames({ start, end, fps, speed }), edits);
   const size = shrunkSize(crop.width, crop.height, divisor);
 
   const canvas = new OffscreenCanvas(info.width, info.height);
@@ -88,24 +91,33 @@ async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT }) {
 
   const gif = new GifMaker({ ...size, dither, plays });
   const total = plan.length;
+  // 消したコマも、後で元にもどせるように小さな絵だけは作っておく
+  const thumbDivisor = Math.min(size.width, size.height, chooseDivisor(size.width, size.height, THUMB_SIDE));
+  const thumbs = { ...shrunkSize(size.width, size.height, thumbDivisor), list: [] };
+  const count = (pixels, i) => {
+    thumbs.list.push(shrink(pixels, size.width, size.height, thumbDivisor, false));
+    if (!plan[i].removed) gif.count(pixels);
+  };
+  const write = (pixels, i) => { if (!plan[i].removed) gif.write(pixels, plan[i].delayCs); };
   if (size.width * size.height * 4 * total <= keepLimit) {
     const kept = [];
     await readAll((pixels, i) => {
-      kept.push(pixels);
-      gif.count(pixels);
+      kept.push(plan[i].removed ? null : pixels);
+      count(pixels, i);
       report('read', ((i + 1) / total) * 0.8);
     });
     for (let i = 0; i < total; i++) {
-      gif.write(kept[i], plan[i].delayCs);
+      write(kept[i], i);
       kept[i] = null;
       report('encode', 0.8 + ((i + 1) / total) * 0.2);
     }
   } else {
-    await readAll((pixels, i) => { gif.count(pixels); report('read', ((i + 1) / total) * 0.45); });
-    await readAll((pixels, i) => { gif.write(pixels, plan[i].delayCs); report('encode', 0.45 + ((i + 1) / total) * 0.55); });
+    await readAll((pixels, i) => { count(pixels, i); report('read', ((i + 1) / total) * 0.45); });
+    await readAll((pixels, i) => { write(pixels, i); report('encode', 0.45 + ((i + 1) / total) * 0.55); });
   }
   if (fade) gif.fadeOut(fade);
-  return { blob: gif.finish(), ...size, frameCount: total + (fade ? fade.sheets : 0), lengthCs: gif.lengthCs };
+  const frameCount = plan.filter((f) => !f.removed).length + (fade ? fade.sheets : 0);
+  return { blob: gif.finish(), ...size, frameCount, lengthCs: gif.lengthCs, thumbs };
 }
 
 let lastReport = 0;

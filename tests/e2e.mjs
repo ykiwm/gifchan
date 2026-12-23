@@ -57,10 +57,14 @@ async function makeVideo(name, frames, args, { drop = true, scale = 4 } = {}) {
 
 // ---- 配信役 ----
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json' };
+const SHARE = JSON.parse(readFileSync(path.join(ROOT, 'manifest.webmanifest'))).share_target;
 const requests = [];
 let nextVersion = false;               // true の間は「新しい版の sw.js」を配る
 const server = createServer((req, res) => {
-  requests.push(`${req.url} ${req.headers.referer ?? ''}`);
+  requests.push(`${req.method} ${req.url} ${req.headers.referer ?? ''}`);
+  if (req.url.endsWith('/share-from')) {   // 「共有する側のアプリ」の代わり。Android と同じ形で動画を渡す
+    return res.writeHead(200, { 'content-type': 'text/html' }).end(`<form method="post" enctype="multipart/form-data" action="${SHARE.action}"><input type="file" name="${SHARE.params.files[0].name}" multiple><button>共有</button></form>`);
+  }
   let p = new URL(req.url, 'http://x').pathname.replace(/^\/gifchan\//, '/');
   if (p.endsWith('/')) p += 'index.html';
   try {
@@ -83,7 +87,12 @@ const probeGif = (file) => {
 let passed = 0;
 // 名前の一部を ONLY に入れると、その試験だけ動かす。試験どうしは独立なので、まとめて並べて動かす
 const queue = [];
-const check = (name, fn) => { if (name.includes(process.env.ONLY ?? '')) queue.push(() => run(name, fn)); };
+// PART=1/2 のように書くと、全体を 2 つに分けた 1 つ目だけを動かす
+const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number);
+let nth = 0;
+const check = (name, fn) => {
+  if (name.includes(process.env.ONLY ?? '') && nth++ % parts === part - 1) queue.push(() => run(name, fn));
+};
 const run = async (name, fn) => {
   const t = performance.now();
   try { await fn(); passed++; console.log(`ok   ${name}  (${((performance.now() - t) / 1000).toFixed(1)}s)`); }
@@ -416,6 +425,139 @@ check('絵をためない読み方（大きな設定のとき）でも、まっ�
     Worker.prototype.postMessage = function (m, ...r) { return post.call(this, m.type === 'convert' ? { ...m, keepLimit: 0 } : m, ...r); };
   })]);
   assert.ok(normal.equals(streamed));
+});
+
+async function shareTo(page, files) {
+  await page.waitForSelector('#offline:not([hidden])');
+  await page.goto(`${URL_}share-from`);
+  await page.setInputFiles('input', files);
+  await page.tap('button');
+}
+
+check('共有メニューから渡された動画を、端末の中だけで受け取って開く', async () => {
+  const page = await newPage();
+  const before = requests.length;
+  await shareTo(page, rec);
+  await sceneIs(page, 'ready');
+  assert.equal(page.url(), URL_);
+  assert.equal(await page.textContent('#plan-size'), '640 × 400');
+  await trimTo(page, 0, 1);
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  assert.equal((await save(page, 'shared.gif')).suggested, 'Screenrecorder-2026.12.22.gif');
+  assert.deepEqual(requests.slice(before).filter((r) => !r.startsWith('GET')), [], '動画がサーバーへ送られた');
+  await page.reload();
+  assert.equal(await page.getAttribute('main', 'data-scene'), 'start');
+  await shareTo(page, small);                                  // 続けて別の動画を共有しても、新しいほうが開く
+  await sceneIs(page, 'ready');
+  assert.equal(await page.textContent('[data-trim=end] output'), '0:02.0');
+  await page.context().close();
+});
+
+check('共有を受け取れなかったら、理由と対処を出す', async () => {
+  const page = await newPage();
+  await page.waitForSelector('#offline:not([hidden])');
+  await page.goto(`${URL_}?shared`);
+  await sceneIs(page, 'problem', 5000);
+  assert.match(await page.textContent('#problem-title'), /共有/);
+  assert.equal(await page.isVisible('#retry'), false);
+  await page.context().close();
+});
+
+for (const [name, width, height] of [['縦', 800, 1150], ['横', 1280, 700]]) {
+  check(`コマの編集（${name}向き）: 消す・時間を変える・元にもどすが、GIFに反映される`, async () => {
+    const page = await newPage({ width, height });
+    await pick(page, small);                                   // 2 秒 → 20 コマ。i コマ目には 6i 番の絵
+    await sceneIs(page, 'ready');
+    await page.tap('summary:has-text("フェード")');
+    await page.tap('text=フェードアウトする');
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    await page.tap('#edit');
+    await sceneIs(page, 'edit');
+    const tile = (n) => page.locator('.tile').nth(n - 1);
+    assert.equal(await page.locator('.tile').count(), 20);
+    const [first1, second] = [await tile(1).boundingBox(), await tile(4).boundingBox()];
+    assert.ok(first1.y === second.y && first1.width > 130, '一覧が横に並んでいない');
+    assert.equal(await page.locator('#edit-remove').isDisabled(), true);
+    for (const s of ['#edit-apply', '#edit-remove', '#edit-back']) {
+      const b = await page.locator(s).boundingBox();
+      assert.ok(b.y >= 0 && b.y + b.height <= height && b.height >= 48, `${s} が画面の外 ${JSON.stringify(b)}`);
+    }
+    await tile(1).tap();
+    await page.tap('#edit-remove');
+    await page.tap('[name=edit-mode][value=range]');
+    await tile(15).tap();
+    await tile(20).tap();                                      // 15〜20 を消す（最後のコマも消える）
+    assert.match(await page.textContent('#edit-hint'), /^6コマ/);
+    await page.tap('#edit-remove');
+    await page.tap('[name=edit-mode][value=one]');
+    await tile(16).tap();
+    await page.tap('#edit-restore');                           // 16 だけもどす
+    await tile(3).tap();
+    await tile(4).tap();
+    await page.tap('#edit-quick [value="50"]');
+    await tile(4).tap();
+    await page.locator('#edit-time button').last().tap();      // 3 コマ目だけ 0.51 秒
+    await tile(4).tap();
+    assert.equal(await page.textContent('#edit-time output'), 'まちまち');
+    assert.equal(await page.textContent('#edit-summary'), '残り14コマ・2.2秒');
+    await page.screenshot({ path: path.join(SHOTS, `12-edit-${width}.png`) });
+    const run = async () => { await page.tap('#edit-apply'); await sceneIs(page, 'done'); };
+    await run();
+    assert.equal(await page.textContent('#gif-length'), '3.1秒・19コマ');
+    const gif = probeGif((await save(page, `edit${width}.gif`)).file);
+    const want = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16];
+    assert.deepEqual(gif.frames.slice(0, 14).map((f) => readBar(f.px, gif.w) / 6 + 1), want);
+    assert.deepEqual(gif.frames.map((f) => Math.round(f.duration * 100)), [10, 51, 50, ...Array(11).fill(10), 10, 10, 10, 10, 50]);
+    // フェードは、残った最後のコマ（16）から始まる
+    const last = gif.frames[13].px, first = gif.frames[14].px;
+    for (let i = 0; i < last.length; i += 997) assert.ok(Math.abs(first[i] - last[i] * 0.8) <= 1);
+
+    await page.tap('#again');                                  // 設定にもどっても編集は残る
+    assert.match(await page.textContent('#edit-note'), /6コマを消す・2コマの時間を変える/);
+    assert.equal(await page.textContent('#plan-length'), '3.1秒・19コマ');
+    await page.locator('[name=fps][value="5"]').tap();         // コマの並びが変わると、編集は使われない
+    assert.match(await page.textContent('#edit-note'), /使われません/);
+    assert.equal(await page.textContent('#plan-length'), '2.9秒・15コマ');
+    await page.locator('[name=fps][value="10"]').tap();
+    assert.equal(await page.textContent('#plan-length'), '3.1秒・19コマ');
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    await page.tap('#edit');
+    assert.equal(await page.locator('.tile.removed').count(), 6);
+    await page.tap('#edit-all');
+    await page.tap('#edit-remove');
+    assert.equal(await page.locator('#edit-apply').isDisabled(), true, '全部消しても作り直せてしまう');
+    await page.tap('#edit-reset');
+    assert.equal(await page.textContent('#edit-summary'), '残り20コマ・2.0秒');
+    await run();
+    assert.equal(await page.textContent('#gif-length'), '2.9秒・25コマ');
+    assert.deepEqual(page.problems, []);
+    await page.context().close();
+  });
+}
+
+check('コマの編集を中止すると、編集の画面にもどる', async () => {
+  const page = await newPage();
+  await pick(page, rec);
+  await sceneIs(page, 'ready');
+  await page.tap('#convert');
+  await sceneIs(page, 'done');
+  await page.tap('#edit');
+  await page.locator('.tile').nth(1).tap();
+  await page.tap('#edit-remove');
+  await page.screenshot({ path: path.join(SHOTS, '13-edit-100.png') });
+  await page.locator('.tile').last().scrollIntoViewIfNeeded();
+  assert.equal(await page.evaluate(() => scrollY), 0);
+  await page.tap('#edit-apply');
+  await page.waitForFunction(() => document.getElementById('bar').value > 5);
+  await page.tap('#cancel');
+  assert.equal(await page.getAttribute('main', 'data-scene'), 'edit');
+  assert.equal(await page.locator('.tile.removed').count(), 1);
+  await page.tap('#edit-back');
+  assert.equal(await page.getAttribute('main', 'data-scene'), 'done');
+  await page.context().close();
 });
 
 check('中止するとすぐ戻り、もう一度変換できる', async () => {

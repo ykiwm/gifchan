@@ -1,8 +1,8 @@
 // オフライン係（Service Worker）。アプリの部品を端末に保存し、ネットが無くても開けるようにする。
-// 扱うのはこのアプリ自身のファイルだけ。動画や GIF はここを通らない。
+// 共有メニューから渡された動画も、ここが端末の中で受け止めて画面へ渡す。外へは送らない。
 //
 // ★ 部品を 1 つでも変えたら VERSION を新しくする（変えないと端末に新しい版が届かない）
-const VERSION = '2';
+const VERSION = '3';
 const PREFIX = 'gifchan-';            // 同じ住所にあるほかのアプリの保存物と混ざらないための名札
 const CACHE = `${PREFIX}v${VERSION}`;
 
@@ -14,6 +14,7 @@ const FILES = [
   'js/convert.js',
   'js/crop.js',
   'js/encode.js',
+  'js/frames.js',
   'js/gif.js',
   'js/messages.js',
   'js/quantize.js',
@@ -41,14 +42,47 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// ---- 共有された動画の受け渡し ----
+// 保存はせず、画面が取りに来るまでのわずかな間だけ手元に持つ。
+
+const SHARE_PATH = new URL('share-target', self.registration.scope).pathname;
+let held = null;                      // { video, taken }
+
+async function receive(request) {
+  let video = null;
+  try {
+    video = (await request.formData()).getAll('video').find((f) => f instanceof File && f.size > 0) ?? null;
+  } catch { /* 読めなければ、画面側が「受け取れませんでした」と出す */ }
+  held?.taken();
+  let taken;
+  const done = new Promise((resolve) => { taken = resolve; });
+  held = { video, taken };
+  // 画面が開くまでに係が眠ると動画を忘れてしまうので、受け渡しが済むまで（最長 1 分）起きている
+  const wait = Promise.race([done, new Promise((resolve) => { setTimeout(resolve, 60000); })]);
+  return { response: Response.redirect(new URL('./?shared', self.registration.scope), 303), wait };
+}
+
 self.addEventListener('message', (event) => {
   if (event.data === 'skip-waiting') self.skipWaiting();
+  if (event.data === 'take-shared') {
+    event.ports[0].postMessage(held?.video ?? null);
+    held?.taken();
+    held = null;
+  }
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || !url.href.startsWith(self.registration.scope)) return;
+  if (!url.href.startsWith(self.registration.scope)) return;
+  if (request.method === 'POST' && url.pathname === SHARE_PATH) {
+    const received = receive(request);
+    event.waitUntil(received.then((r) => r.wait));
+    event.respondWith(received.then((r) => r.response));
+    return;
+  }
+  // このアプリが何かを送ることはない。万一あっても、外へ出さずにここで断る
+  if (request.method !== 'GET') return event.respondWith(new Response(null, { status: 405 }));
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const top = request.mode === 'navigate' && /\/(index\.html)?$/.test(url.pathname);

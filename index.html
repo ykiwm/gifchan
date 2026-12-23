@@ -32,6 +32,7 @@
     <div class="screen empty"><p>画面録画の動画を、<br>GIFアニメに変えます</p></div>
     <div class="side">
       <button class="button primary" type="button" data-pick>動画を選ぶ</button>
+      <p class="hint">ホーム画面に追加すると、録画の「共有」から「GIFちゃん」を選んで開くこともできます。</p>
       <p class="hint">動画もGIFも、この端末の外へは送りません。</p>
     </div>
   </section>
@@ -70,6 +71,7 @@
       <dl>
         <div><dt>できるGIF</dt><dd><span id="plan-size"></span><br><span id="plan-length"></span></dd></div>
       </dl>
+      <p id="edit-note" class="hint" hidden></p>
       <p id="heavy-note" class="hint" hidden>大きめの設定です。変換の時間と、ファイル容量が増えます。</p>
       <button id="convert" class="button primary" type="button">GIFに変える</button>
       <div class="settings">
@@ -163,8 +165,48 @@
       </dl>
       <a id="save" class="button primary">端末に保存</a>
       <p id="saved-note" class="note" role="status" hidden>「ダウンロード」フォルダに保存します。Chromeの通知からも開けます。</p>
+      <button id="edit" class="button" type="button">コマを編集する</button>
       <button id="again" class="button" type="button">設定にもどる</button>
       <button class="button" type="button" data-pick>別の動画を選ぶ</button>
+    </div>
+  </section>
+
+  <section data-for="edit">
+    <div class="screen frames-box"><div id="frames" class="frames"></div></div>
+    <div class="side">
+      <div class="pick-tools">
+        <div id="edit-mode" class="chips" role="group" aria-label="選び方">
+          <label><input type="radio" name="edit-mode" value="one" checked><span>1コマずつ選ぶ</span></label>
+          <label><input type="radio" name="edit-mode" value="range"><span>範囲で選ぶ</span></label>
+        </div>
+        <p id="edit-hint" class="hint" role="status"></p>
+        <div class="pair">
+          <button id="edit-all" class="flat" type="button">全部選ぶ</button>
+          <button id="edit-none" class="flat" type="button">選ぶのをやめる</button>
+        </div>
+      </div>
+      <fieldset id="edit-tools" disabled>
+        <div class="pair">
+          <button id="edit-remove" class="flat" type="button">消す</button>
+          <button id="edit-restore" class="flat" type="button">消すのをやめる</button>
+        </div>
+        <div class="row"><span>表示時間</span><div id="edit-time"></div></div>
+        <div id="edit-quick" class="pair">
+          <button class="flat" type="button" value="5">0.05</button>
+          <button class="flat" type="button" value="10">0.1</button>
+          <button class="flat" type="button" value="20">0.2</button>
+          <button class="flat" type="button" value="50">0.5</button>
+          <button class="flat" type="button" value="100">1秒</button>
+        </div>
+      </fieldset>
+      <div class="edit-finish">
+        <p id="edit-summary" class="total"></p>
+        <button id="edit-apply" class="button primary" type="button">GIFを作り直す</button>
+        <div class="pair">
+          <button id="edit-back" class="flat" type="button">もどる</button>
+          <button id="edit-reset" class="flat" type="button">編集を全部取り消す</button>
+        </div>
+      </div>
     </div>
   </section>
 

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
-import { GifMaker, fadeDelays, fadePalette, planFrames } from '../js/encode.js';
+import { GifMaker, editPlan, fadeDelays, fadePalette, planFrames } from '../js/encode.js';
 import { GifWriter } from '../js/gif.js';
 
 const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
@@ -73,6 +73,12 @@ test('時刻の割りふり: どのコマ数と速さでも、合計時間が合
     assert.ok(p.at(-1).time < 7);
     if (fps * speed <= 50) assert.equal(p.length, fps * 6);
   }
+});
+
+test('コマの編集: 番号ごとの変更だけが、予定に重なる', () => {
+  const p = editPlan(planFrames({ end: 0.5, fps: 10 }), { 1: { removed: true, delayCs: 10 }, 3: { delayCs: 80 } });
+  assert.deepEqual(p.map((f) => [!!f.removed, f.delayCs]), [[false, 10], [true, 10], [false, 10], [false, 80], [false, 10]]);
+  assert.deepEqual(editPlan(p), p);
 });
 
 test('くり返し: ずっと・1回・3回の書き分け', async () => {

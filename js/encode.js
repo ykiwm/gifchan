@@ -20,6 +20,11 @@ export function planFrames({ start = 0, end, fps, speed = 1 }) {
   return Array.from({ length: count }, (_, i) => ({ time: start + i / rate, delayCs: cs(i + 1) - cs(i) }));
 }
 
+/** 予定に、コマの編集（番号ごとの { removed, delayCs }）を重ねる。消したコマにも removed の印を付けて残す。 */
+export function editPlan(plan, edits = {}) {
+  return plan.map((frame, i) => ({ ...frame, ...edits[i] }));
+}
+
 /** 色の表を、color（[赤, 緑, 青]）へ ratio だけ近づけた表を作る。1 なら全部その色になる。 */
 export function fadePalette(palette, color, ratio) {
   return palette.map((v, i) => Math.round(v + (color[i % 3] - v) * ratio));
