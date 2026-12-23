@@ -5,7 +5,7 @@
 //   'player'  : 画面側の <video> に「この時刻の絵を」と 1 枚ずつ頼む。decoder が使えない動画用の控え
 import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from '../vendor/mediabunny/mediabunny.min.js';
 import { chooseDivisor, shrink, shrunkSize } from './shrink.js';
-import { GifMaker, editPlan, planFrames } from './encode.js';
+import { GifMaker, editPlan, pickBands, planFrames } from './encode.js';
 
 // 時刻の端数で 1 つ前の絵を拾わないための、ごくわずかな上乗せ（0.5 ミリ秒）
 const NUDGE = 0.0005;
@@ -13,6 +13,8 @@ const NUDGE = 0.0005;
 const KEEP_LIMIT = 300 * 1024 * 1024;
 // コマの編集で見せる、小さな絵の長辺
 const THUMB_SIDE = 240;
+// 容量の見積もり用に渡す絵の量の上限。超える設定では、絵の一部だけを渡す
+const SIZING_LIMIT = 64 * 1024 * 1024;
 
 const problem = (code, cause) => Object.assign(new Error(code), { code, cause });
 
@@ -22,7 +24,7 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ type: 'done', result: await probe(data.file) });
     } else if (data.type === 'convert') {
       const result = await convert(data);
-      self.postMessage({ type: 'done', result }, result.thumbs.list.map((t) => t.buffer));
+      self.postMessage({ type: 'done', result }, [...result.thumbs.list, ...result.sizing.frames].map((t) => t.buffer));
     } else if (data.type === 'frame') {
       frameArrived?.(data.bitmap);
     }
@@ -69,7 +71,7 @@ async function probe(file) {
   }
 }
 
-async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT }) {
+async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT, sizingLimit = SIZING_LIMIT }) {
   const { start, end, crop, fps, speed, divisor, smooth, dither, plays, fade, edits } = options;
   const plan = editPlan(planFrames({ start, end, fps, speed }), edits);
   const size = shrunkSize(crop.width, crop.height, divisor);
@@ -98,11 +100,17 @@ async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT }) {
     thumbs.list.push(shrink(pixels, size.width, size.height, thumbDivisor, false));
     if (!plan[i].removed) gif.count(pixels);
   };
-  const write = (pixels, i) => { if (!plan[i].removed) gif.write(pixels, plan[i].delayCs); };
+  const bandStep = Math.ceil((size.width * size.height * total) / sizingLimit);
+  const samples = [];
+  const write = (pixels, i) => {
+    const indices = gif.index(pixels);
+    if (!plan[i].removed) gif.write(indices, plan[i].delayCs);
+    samples.push(pickBands(indices, size.width, bandStep));
+  };
   if (size.width * size.height * 4 * total <= keepLimit) {
     const kept = [];
     await readAll((pixels, i) => {
-      kept.push(plan[i].removed ? null : pixels);
+      kept.push(pixels);
       count(pixels, i);
       report('read', ((i + 1) / total) * 0.8);
     });
@@ -117,7 +125,11 @@ async function convert({ file, route, info, options, keepLimit = KEEP_LIMIT }) {
   }
   if (fade) gif.fadeOut(fade);
   const frameCount = plan.filter((f) => !f.removed).length + (fade ? fade.sheets : 0);
-  return { blob: gif.finish(), ...size, frameCount, lengthCs: gif.lengthCs, thumbs };
+  const sizing = {
+    width: size.width, height: samples[0].length / size.width, partial: bandStep > 1,
+    palette: gif.palette, plays, fade, frames: samples,
+  };
+  return { blob: gif.finish(), ...size, frameCount, lengthCs: gif.lengthCs, thumbs, sizing };
 }
 
 let lastReport = 0;

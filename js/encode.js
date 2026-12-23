@@ -54,7 +54,7 @@ export const fadeDelays = ({ sheets, sheetCs, holdCs }) =>
   Array.from({ length: sheets }, (_, i) => (i === sheets - 1 ? holdCs : sheetCs));
 
 /**
- * 使い方: 全部の絵を count → 同じ絵を同じ順に write → （fadeOut）→ finish。
+ * 使い方: 全部の絵を count → 同じ絵を index で色番号に直し、write → （fadeOut）→ finish。
  * 2 周する作りなのは、色の表を決めるのに全コマの色を先に知る必要があるため。
  */
 export class GifMaker {
@@ -66,7 +66,8 @@ export class GifMaker {
   /** @param {Uint32Array} pixels */
   count(pixels) { this.counter.add(pixels); }
 
-  write(pixels, delayCs) {
+  /** 絵を、色の表の番号に直す。ここから先は count できない。 @returns {Uint8Array} */
+  index(pixels) {
     if (!this.gif) {
       const { width, height, plays } = this;
       this.palette = this.counter.buildPalette();
@@ -74,22 +75,47 @@ export class GifMaker {
       this.mapper = new ColorMapper(this.palette);
       this.gif = new GifWriter({ width, height, palette: this.palette, transparent: this.palette.length / 3, plays });
     }
-    this.last = this.mapper.map(pixels, this.width, this.dither);
-    this.#add({ indices: this.last, delayCs });
+    return this.mapper.map(pixels, this.width, this.dither);
+  }
+
+  write(indices, delayCs) {
+    this.last = indices;
+    this.gif.addFrame({ indices, delayCs });
+    this.lengthCs += delayCs;
   }
 
   /** 最後の絵のまま、色の表だけを段階的に color へ近づける。絵は描き直さないので、にじまない。 */
   fadeOut(fade) {
-    fadeDelays(fade).forEach((delayCs, i) => {
-      this.#add({ indices: this.last, delayCs, palette: fadePalette(this.palette, fade.color, (i + 1) / fade.sheets) });
-    });
+    addFade(this.gif, this.last, this.palette, fade);
+    this.lengthCs += fadeDelays(fade).reduce((sum, d) => sum + d, 0);
   }
 
   /** @returns {Blob} */
   finish() { return this.gif.finish(); }
+}
 
-  #add(frame) {
-    this.gif.addFrame(frame);
-    this.lengthCs += frame.delayCs;
-  }
+function addFade(gif, indices, palette, fade) {
+  fadeDelays(fade).forEach((delayCs, i) => {
+    gif.addFrame({ indices, delayCs, palette: fadePalette(palette, fade.color, (i + 1) / fade.sheets) });
+  });
+}
+
+/** 色番号に直してある絵を並べて GIF を書いてみて、何バイトになるかを返す。表示時間は容量に関わらない。 */
+export function measureGif({ width, height, palette, plays, fade, frames }) {
+  const gif = new GifWriter({ width, height, palette, transparent: palette.length / 3, plays });
+  for (const indices of frames) gif.addFrame({ indices, delayCs: 10 });
+  if (fade) addFade(gif, frames.at(-1), palette, fade);
+  return gif.finish().size;
+}
+
+const BAND = 16;
+/** 容量の見積もり用に、絵を帯（横長の 16 行）に分け、step 本に 1 本だけを抜き出す。 */
+export function pickBands(indices, width, step) {
+  if (step === 1) return indices;
+  const height = indices.length / width, parts = [];
+  for (let y = 0; y < height; y += BAND * step) parts.push(indices.subarray(y * width, Math.min(height, y + BAND) * width));
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
 }

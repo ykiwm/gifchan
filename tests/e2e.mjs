@@ -175,6 +175,8 @@ const x264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '16M', '-bf', '0
 const rec = await makeVideo('Screenrecorder-2026.12.22.mp4', LONG, [...x264, '-g', '600']);
 const small = await makeVideo('short.mp4', 120, [...x264, '-g', '60'], { drop: false, scale: 1 });
 const vp9 = await makeVideo('vp9.webm', 90, ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '4M'], { drop: false, scale: 2 });
+const busy = path.join(TMP, 'busy.mp4');
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x800:r=30:start_scale=0.4:end_scale=0.05:end_pts=120', '-t', '4', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '12M', busy]);
 const rotated = path.join(TMP, 'rotated.mp4');
 execFileSync('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '90', '-i', small, '-c', 'copy', rotated]);
 const audio = path.join(TMP, 'audio.mp4');
@@ -586,6 +588,50 @@ for (const [name, width, height] of [['縦', 800, 1150], ['横', 1280, 700]]) {
     await page.tap('#edit-reset');
     await page.tap('#edit-undo');                              // 「全部取り消す」も取り消せる
     assert.equal(await summary(), '残り10コマ・2.4秒');
+    assert.deepEqual(page.problems, []);
+    await page.context().close();
+  });
+}
+
+// 本物の録画のように、細かい絵が大きく動いて容量がふくらむ動画でも確かめる
+for (const [name, limit] of [['ふつうの設定', null], ['絵の一部だけで測る大きな設定', 2e6]]) {
+  check(`編集中の容量の見積もりが、作り直したGIFとほぼ合う（${name}）`, async () => {
+    const page = await newPage({ init: limit && `{
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...r) { return post.call(this, m.type === 'convert' ? { ...m, sizingLimit: ${limit} } : m, ...r); };
+    }` });
+    const bytes = async (id) => {
+      const [, n, unit] = (await page.textContent(id)).match(/([\d.]+) (KB|MB)/);
+      return n * (unit === 'MB' ? 1024 : 1);
+    };
+    const settled = () => page.waitForFunction(() => /約/.test(document.getElementById('edit-size').textContent));
+    await pick(page, busy);
+    await sceneIs(page, 'ready');
+    await page.tap('summary:has-text("フェード")');
+    await page.tap('text=フェードアウトする');
+    await page.tap('#convert');
+    await sceneIs(page, 'done');
+    await page.tap('#edit');
+    await settled();
+    assert.equal(await bytes('#edit-size'), await bytes('#gif-bytes'), '何も変えていないのに違う');
+    assert.match(await page.textContent('#edit-size'), /1MBを超えます/);
+    await page.tap('summary:has-text("間引く")');
+    const errors = [];
+    for (let round = 0; round < 3; round++) {                 // 半分 → 4分の1 → さらに一部
+      const t = Date.now();
+      await page.tap('#thin-apply');
+      await settled();
+      const took = Date.now() - t, guess = await bytes('#edit-size');
+      if (round === 0) await page.screenshot({ path: path.join(SHOTS, `15-size-${limit ? 'part' : 'full'}.png`) });
+      await page.tap('#edit-apply');
+      await sceneIs(page, 'done');
+      const real = await bytes('#gif-bytes');
+      errors.push(`${guess}→${real}KB (${((guess / real - 1) * 100).toFixed(1)}%, ${took}ms)`);
+      assert.ok(Math.abs(guess / real - 1) < (limit ? 0.15 : 0.05), errors.at(-1));
+      await page.tap('#edit');
+      await settled();
+    }
+    console.log('     見積もり', errors.join(' / '));
     assert.deepEqual(page.problems, []);
     await page.context().close();
   });

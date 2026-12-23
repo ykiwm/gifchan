@@ -5,11 +5,13 @@ import { createStepper } from './stepper.js';
 
 const seconds = (cs) => `${(cs / 100).toFixed(2)}秒`;
 
-export function createFrameEditor({ grid, summary, hint, mode, tools, time, quick, thin, buttons }) {
+export function createFrameEditor({ measure, showSize, grid, summary, hint, mode, tools, time, quick, thin, buttons }) {
   let items = [];          // { baseCs, delayCs, removed, selected, tile, label }
   let anchor = null;       // 範囲で選ぶときの、はじめのコマ
   let mixed = false;
   let history = [];        // 「1つ取り消す」用の、変える前の状態
+  let sized = null;        // 最後に容量をたずねたコマの並び
+  let sizeTimer = 0;
   let nudging = false;     // 同じ選び方のまま時間を変え続けている間は、まとめて 1 回と数える
 
   const chosen = () => items.filter((f) => f.selected);
@@ -49,6 +51,18 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     for (const f of items) f.selected = false;
     anchor = null;
     draw();
+  }
+
+  /** 残るコマの並びが変わったら、容量を見積もり直してもらう。続けて変えている間は待つ。 */
+  function askSize() {
+    const numbers = items.flatMap((f, i) => (f.removed ? [] : [i]));
+    const key = numbers.join();
+    if (key === sized) return;
+    sized = key;
+    clearTimeout(sizeTimer);
+    showSize(numbers.length ? 'busy' : null);
+    if (!numbers.length) return;
+    sizeTimer = setTimeout(() => measure(numbers, (bytes) => { if (sized === key) showSize(bytes); }), 150);
   }
 
   function setTime(cs) {
@@ -103,6 +117,7 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     buttons.remove.disabled = selected.every((f) => f.removed);
     buttons.restore.disabled = !selected.some((f) => f.removed);
     buttons.reset.disabled = !Object.keys(changes()).length;
+    askSize();
     buttons.undo.disabled = !history.length;
     buttons.apply.disabled = !rest.length;
     const { targets, after } = planThin();
@@ -148,6 +163,7 @@ export function createFrameEditor({ grid, summary, hint, mode, tools, time, quic
     open(plan, edits, thumbs) {
       anchor = null;
       history = [];
+      sized = null;
       nudging = false;
       items = plan.map((p, i) => {
         const canvas = Object.assign(document.createElement('canvas'), { width: thumbs.width, height: thumbs.height });

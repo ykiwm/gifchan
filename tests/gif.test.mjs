@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chooseDivisor, shrink, shrunkSize } from '../js/shrink.js';
-import { GifMaker, editPlan, fadeDelays, fadePalette, planFrames, thinFrames } from '../js/encode.js';
+import { GifMaker, editPlan, measureGif, pickBands, fadeDelays, fadePalette, planFrames, thinFrames } from '../js/encode.js';
 import { GifWriter } from '../js/gif.js';
 
 const rgba = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
@@ -14,7 +14,7 @@ const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return 
 function encodeGif({ frames, width, height, dither, plays, fade }) {
   const gif = new GifMaker({ width, height, dither, plays });
   frames.forEach((f) => gif.count(f.pixels));
-  frames.forEach((f) => gif.write(f.pixels, f.delayCs));
+  frames.forEach((f) => gif.write(gif.index(f.pixels), f.delayCs));
   if (fade) gif.fadeOut(fade);
   return { blob: gif.finish(), colors: gif.palette.length / 3, writtenFrames: gif.gif.frameCount, palette: gif.palette };
 }
@@ -94,6 +94,25 @@ test('間引き: 残す・消すの間隔と、時間の足し方', () => {
     const after = thinFrames(delays, { keep, drop, addTime: true }).filter((f) => !f.removed);
     assert.equal(after.reduce((s, f) => s + f.delayCs, 0), delays.reduce((s, d) => s + d, 0), `${keep}残し${drop}消し ${n}コマ`);
   }
+});
+
+test('容量の見積もり: 実際に書いたGIFと1バイトも違わない', () => {
+  const w = 64, h = 48;
+  const pictures = Array.from({ length: 6 }, () => Uint32Array.from({ length: w * h }, () => rgba(rnd(8) * 30, rnd(4) * 60, 90)));
+  for (const fade of [null, { sheets: 5, sheetCs: 7, holdCs: 50, color: [0, 0, 0] }]) {
+    const gif = new GifMaker({ width: w, height: h, plays: 2 });
+    pictures.forEach((p) => gif.count(p));
+    const frames = pictures.map((p) => gif.index(p));
+    frames.forEach((f, i) => gif.write(f, 10 + i));
+    if (fade) gif.fadeOut(fade);
+    assert.equal(measureGif({ width: w, height: h, palette: gif.palette, plays: 2, fade, frames }), gif.finish().size);
+  }
+});
+
+test('容量の見積もり: 帯の抜き出し', () => {
+  const rows = (n) => Uint8Array.from({ length: n * 2 }, (_, i) => i >> 1);
+  assert.equal(pickBands(rows(40), 2, 1).length, 80);
+  assert.deepEqual([...pickBands(rows(40), 2, 2)].filter((_, i) => i % 2 === 0), [...Array(16).keys(), ...Array.from({ length: 8 }, (_, i) => 32 + i)]);
 });
 
 test('くり返し: ずっと・1回・3回の書き分け', async () => {

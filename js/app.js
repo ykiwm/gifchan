@@ -1,5 +1,5 @@
 // 画面の動き。どの場面を出すかは <main data-scene="..."> で切り替える。
-import { Cancelled, convert, probe } from './convert.js';
+import { Cancelled, convert, createSizer, probe } from './convert.js';
 import { createCrop } from './crop.js';
 import { editPlan, fadeDelays, planFrames } from './encode.js';
 import { createFrameEditor } from './frames.js';
@@ -11,6 +11,7 @@ import { createTrim } from './trim.js';
 const MAX_SIDE = 800;                 // 大きさの初期値は、長辺がこれ以下に収まる最大
 const MIN_SIDE = 32;                  // これより小さくは縮めさせない
 const MAX_SECONDS = 10;
+const SIZE_GOAL = 1024 * 1024;         // note に貼れる目安。編集中、超えていたら知らせる
 const HEAVY_PIXELS = 80e6;            // 画素の総数がこれを超えたら、重いと知らせる
 const RUNNING_MARK = 'gifchan-running';
 
@@ -19,7 +20,8 @@ const main = document.querySelector('main');
 
 let file = null, info = null, job = null, videoUrl = null, gifUrl = null;
 let edits = null;                     // コマの編集 { key, changes }。key は、どんな予定に対する編集か
-let made = null;                      // 最後に作った GIF の { key, plan, thumbs }
+let made = null;                      // 最後に作った GIF の { key, plan, thumbs, sizing, kept, bytes }
+let sizer = null;                     // コマの編集中に容量を見積もる裏方
 
 function show(scene) {
   main.dataset.scene = scene;
@@ -30,8 +32,8 @@ const formatSeconds = (s) => `${s.toFixed(1)}秒`;
 const formatSize = (w, h) => `${w} × ${h}`;
 function formatBytes(n) {
   if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1023.5 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
 function release(url) {
@@ -56,6 +58,7 @@ async function open(chosen) {
   $('gif').removeAttribute('src');
   file = chosen;
   info = edits = made = null;
+  dropSizer();
   show('checking');
   try {
     info = await probe(chosen, { signal });
@@ -205,7 +208,10 @@ async function start() {
   try {
     const options = readOptions();
     const result = await convert(file, info, options, { signal, onProgress: ({ phase, ratio }) => progress(phase, ratio) });
-    made = { key: planKey(options), plan: planFrames(options), thumbs: result.thumbs };
+    const plan = planFrames(options);
+    const kept = editPlan(plan, options.edits).flatMap((f, i) => (f.removed ? [] : [i]));
+    made = { key: planKey(options), plan, kept, bytes: result.blob.size, thumbs: result.thumbs, sizing: result.sizing };
+    dropSizer();
     if (edits?.key !== made.key) edits = null;
     finish(result);
   } catch (e) {
@@ -242,7 +248,22 @@ function finish({ blob, width, height, frameCount, lengthCs }) {
 
 // ---- コマの編集 ----
 
+function dropSizer() {
+  sizer?.close();
+  sizer = null;
+}
+
+/** @param size 見積もったバイト数。'busy' は計算中、null は出せないとき */
+function showSize(size) {
+  const over = size > SIZE_GOAL;
+  $('edit-size').textContent = size === null ? '' : size === 'busy' ? '容量を計算中…'
+    : `容量 約${formatBytes(size)}${over ? '（1MBを超えます）' : ''}`;
+  $('edit-size').classList.toggle('over', over);
+}
+
 const editor = createFrameEditor({
+  measure: (kept, reply) => sizer.measure(kept, reply),
+  showSize,
   grid: $('frames'),
   summary: $('edit-summary'),
   hint: $('edit-hint'),
@@ -257,6 +278,7 @@ const editor = createFrameEditor({
   },
 });
 $('edit').addEventListener('click', () => {
+  sizer ??= createSizer(made.sizing, { kept: made.kept, bytes: made.bytes });
   editor.open(made.plan, edits?.changes ?? {}, made.thumbs);
   show('edit');
 });

@@ -5,21 +5,52 @@ const problem = (code, detail = '') => Object.assign(new Error(code), { code, de
 export class Cancelled extends Error {}
 
 /**
- * 裏方を 1 人雇って仕事を 1 つ頼む。中止は裏方ごと止めるので、その場で終わる。
+ * 裏方を 1 人雇う。返す dismiss を呼ぶと、その場で仕事をやめさせられる。
  *
  * 裏方のファイルを直接開かず、いったん blob: に包むのには訳がある。直接開くと、index.html に
  * 書いた通信の制限（CSP）が裏方には効かない。blob: 経由なら制限がそのまま引き継がれる。
  */
+function hire(script) {
+  const code = `import ${JSON.stringify(new URL(script, import.meta.url).href)};`;
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  const worker = new Worker(url, { type: 'module' });
+  return { worker, dismiss: () => { worker.terminate(); URL.revokeObjectURL(url); } };
+}
+
+/**
+ * 編集中の容量の見積もり役。measure(コマ番号の並び, 答えを受け取る関数) で頼む。
+ * 計算中に次の頼みが来たら、間の頼みは飛ばして最新のものだけを計算する。
+ */
+export function createSizer(data, known) {
+  const { worker, dismiss } = hire('./sizer.js');
+  let current = null, next = null;
+  const send = (job) => { current = job; worker.postMessage({ type: 'measure', kept: job.kept }); };
+  const answer = (bytes) => {
+    const done = current;
+    current = null;
+    if (next) { send(next); next = null; }
+    done?.reply(bytes);
+  };
+  worker.onmessage = ({ data: bytes }) => answer(bytes);
+  worker.onerror = (e) => { e.preventDefault(); answer(null); };      // 見積もれなくても、編集はできる
+  worker.postMessage({ type: 'load', data, known }, data.frames.map((f) => f.buffer));
+  return {
+    measure(kept, reply) {
+      const job = { kept, reply };
+      if (current) next = job; else send(job);
+    },
+    close: dismiss,
+  };
+}
+
+/** 裏方に仕事を 1 つ頼む。中止は裏方ごと止めるので、その場で終わる。 */
 function runWorker(job, { signal, onProgress, onNeed } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Cancelled());
-    const code = `import ${JSON.stringify(new URL('./worker.js', import.meta.url).href)};`;
-    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-    const worker = new Worker(url, { type: 'module' });
+    const { worker, dismiss } = hire('./worker.js');
 
     const finish = (settle, value) => {
-      worker.terminate();
-      URL.revokeObjectURL(url);
+      dismiss();
       signal?.removeEventListener('abort', onAbort);
       settle(value);
     };

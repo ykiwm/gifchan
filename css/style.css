@@ -203,7 +203,8 @@ input[type=color] { width: 84px; height: 48px; padding: 4px; border: 0; backgrou
 .flat { flex: 1; min-height: 48px; padding: 4px 8px; border: 0; background: var(--cream-dark); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; touch-action: manipulation; }
 .flat:disabled { opacity: .45; }
 fieldset:disabled .flat, fieldset:disabled .stepper button { opacity: 1; }
-.total { font-weight: 700; text-align: center; padding-bottom: 6px; }
+.total { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 20px; min-height: 1.6em; font-weight: 700; padding-bottom: 6px; }
+#edit-size.over { color: var(--maroon); }
 .edit-finish { display: flex; flex-direction: column; gap: 10px; }
 .pick-tools { display: flex; flex-direction: column; gap: 6px; }
 #thin-apply { width: 100%; min-height: 56px; }
